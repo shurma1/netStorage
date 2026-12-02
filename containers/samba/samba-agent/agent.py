@@ -47,33 +47,45 @@ def usage(location):
     return {"total": total, "used": used, "free": free, "percent": round(100 * used / max(used + free, 1))}
 
 
-def reconcile(conn, records, requests=(), scrub=(), report=lambda progress: None):
-    entries = files.snapshot(conn)
+def validate(requests, records, directory_at):
     regular = {data["sid"] for data in records.values() if data["role"] == "user"}
-    home_paths = {(login,): data["sid"] for login, data in records.items()
-                  if data["role"] == "user" and (login,) in entries}
     overrides = {}
     for request in requests:
         location = policy.path(request["path"])
         sid = request["sid"]
         if not location or sid not in regular:
             raise policy.Problem(403, "Grants require a non-root path and a regular user")
-        if location not in entries:
-            raise policy.Problem(404, "Grant target not found")
         owner = records.get(location[0])
         if owner and owner["sid"] != sid:
             raise policy.Problem(403, "Grants inside another user's home are unavailable")
-        if location in home_paths:
+        if owner and len(location) == 1:
             raise policy.Problem(403, "Home access is managed by NetStorage")
         access = request.get("access")
-        if access == "rw" and not entries[location][0]:
+        directory = directory_at(location)
+        if access == "rw" and not directory:
             raise policy.Problem(422, "Write access is available only on folders")
         overrides[location, sid] = {"rw": policy.MODIFY, "ro": policy.READ, None: None}[access]
+    return overrides
+
+
+def reconcile(conn, records, requests=(), scrub=(), report=lambda progress: None):
+    entries = files.snapshot(conn)
+    regular = {data["sid"] for data in records.values() if data["role"] == "user"}
+    home_paths = {(login,): data["sid"] for login, data in records.items()
+                  if data["role"] == "user" and (login,) in entries}
+
+    def directory_at(location):
+        if location not in entries:
+            raise policy.Problem(404, "Grant target not found")
+        return entries[location][0]
+
+    overrides = validate(requests, records, directory_at)
     report(20)
     changes, grants, drift = policy.plan(entries, regular, home_paths, overrides, scrub)
     total = len(changes)
     # Publish explicit grants before derived ACEs so an interrupted job can reconcile.
-    ordered = sorted(changes, key=lambda value: (not any(value == key[0] for key in overrides), len(value)))
+    targets = {location for location, _ in overrides}
+    ordered = sorted(changes, key=lambda value: (value not in targets, len(value)))
     for index, location in enumerate(ordered, 1):
         files.set_acl(conn, location, changes[location])
         report(20 + 79 * index // total)
@@ -108,13 +120,14 @@ def create(body, records, conn):
             policy.ace(policy.OWNER_RIGHTS, policy.READ_CONTROL, policy.INHERIT),
         ])
     else:
+        root_aces = [entry for entry in files.descriptor_aces(files.read_acl(conn, ())) if entry[0] != sid]
+        files.set_acl(conn, (), root_aces + [policy.ace(sid, policy.READ)])
         if not os.path.lexists(f"{files.ROOT}/{login}"):
             conn.mkdir(login)
         location = (login,)
         aces = [entry for entry in files.descriptor_aces(files.read_acl(conn, location)) if entry[0] != sid]
         aces.insert(0, policy.ace(sid, policy.MODIFY, policy.INHERIT))
         files.set_acl(conn, location, aces, owner=sid)
-    reconcile(conn, records)
     return {"sid": sid}
 
 
@@ -133,17 +146,11 @@ def update(body, records, conn):
         kick(login)
         db = accounts.account_db()
         db.rename_sam_account(db.getsampwnam(login), target)
-        try:
-            accounts.run("usermod", "-l", target, login)
-        except subprocess.CalledProcessError:
-            db.rename_sam_account(db.getsampwnam(target), login)
-            raise
         records[target] = records.pop(login)
         if record["role"] == "user":
             try:
                 conn.rename(login, target)
             except NTSTATUSError:
-                accounts.run("usermod", "-l", login, target)
                 db.rename_sam_account(db.getsampwnam(target), login)
                 raise
         accounts.save(records)
@@ -152,7 +159,7 @@ def update(body, records, conn):
     if body.get("is_active") is not None:
         accounts.run("smbpasswd", "-e" if body["is_active"] else "-d", target)
     kick(target)
-    return reconcile(conn, records) if target != body["username"] else {}
+    return {"sid": record["sid"]}
 
 
 def delete(body, records, conn):
@@ -219,6 +226,9 @@ def dispatch(route, body):
         return {"owner": str(descriptor.owner_sid),
                 "aces": [{"sid": sid, "username": mapping.get(sid, sid), "type": kind, "flags": flags,
                           "mask": f"0x{mask:08x}"} for sid, kind, flags, mask in files.descriptor_aces(descriptor)]}
+    if route == "/validate":
+        validate(body["requests"], accounts.load(), files.is_directory)
+        return {}
     if route == "/job":
         return TASKS.get(body["job_id"], {"status": "missing"}).copy()
     if route == "/run-job":

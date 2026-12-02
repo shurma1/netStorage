@@ -38,6 +38,11 @@ def smb_path(location):
     return "\\".join(location)
 
 
+def is_directory(location):
+    with opened(location) as fd:
+        return stat.S_ISDIR(os.fstat(fd).st_mode)
+
+
 def descriptor_aces(descriptor):
     return [(str(ace.trustee), ace.type, ace.flags, ace.access_mask)
             for ace in descriptor.dacl.aces] if descriptor.dacl else []

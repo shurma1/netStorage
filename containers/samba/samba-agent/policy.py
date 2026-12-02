@@ -96,8 +96,6 @@ def plan(entries, users, home_paths, overrides=None, scrub=()):
     managed = users | scrub
     for location, (directory, current) in entries.items():
         applicable = inherited.get(location[:-1], ()) if location else ()
-        if not directory:
-            applicable = [(sid, mask, origin) for sid, mask, origin in applicable]
         own = explicit.get(location, {})
         home = home_paths.get(location)
         base = [

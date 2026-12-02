@@ -5,6 +5,7 @@
     server string = NetStorage
     security = user
     passdb backend = tdbsam
+    rename user script = /usr/sbin/usermod -l %unew %uold
     server min protocol = SMB3_00
     smb encrypt = off
     server multi channel support = no
@@ -21,6 +22,7 @@
     vfs objects = acl_xattr
     nt acl support = yes
     map acl inherit = yes
+    acl flag inherited canonicalization = no
     store dos attributes = yes
     create mask = 0660
     directory mask = 0770
