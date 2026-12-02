@@ -1,0 +1,32 @@
+#requires -RunAsAdministrator
+$ErrorActionPreference = 'Stop'
+$Root = Join-Path $env:ProgramData 'NetStorage'
+$Install = Join-Path $Root 'stunnel'
+$InstanceFile = Join-Path $Root 'adapter.txt'
+$HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+
+$drive = Get-SmbMapping -LocalPath 'Z:' -ErrorAction SilentlyContinue
+if ($drive.RemotePath -ieq '\\NETSTORAGE\storage') {
+    Remove-SmbMapping -LocalPath 'Z:' -UpdateProfile -Force
+}
+$service = Get-CimInstance Win32_Service -Filter "Name='stunnel'"
+if ($service -and $service.PathName -like "*$(Join-Path $Install 'bin\stunnel.exe')*") {
+    Stop-Service stunnel
+    & sc.exe delete stunnel
+    if ($LASTEXITCODE -ne 0) { throw 'Could not remove the stunnel service.' }
+}
+$installer = Join-Path $Install 'uninstall.exe'
+if (Test-Path -LiteralPath $installer) {
+    $result = Start-Process -FilePath $installer -ArgumentList '/S /AllUsers' -Wait -PassThru
+    if ($result.ExitCode -ne 0) { throw 'stunnel uninstaller failed.' }
+}
+if (Test-Path -LiteralPath $InstanceFile) {
+    $instance = (Get-Content -LiteralPath $InstanceFile -Raw).Trim()
+    & (Join-Path $Root 'netstorage-loopback.exe') remove $instance
+    if ($LASTEXITCODE -ne 0) { throw 'Could not remove the NetStorage loopback adapter.' }
+}
+$hosts = @(Get-Content -LiteralPath $HostsFile | Where-Object { $_ -notmatch '# NetStorage$' })
+[IO.File]::WriteAllLines($HostsFile, [string[]]$hosts, [Text.Encoding]::ASCII)
+Get-NetFirewallRule -Name 'NetStorageTunnel' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
+Write-Host 'If Explorer still shows Z:, disconnect the NetStorage drive from your regular Windows session.'
