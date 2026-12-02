@@ -18,6 +18,12 @@ publish() {
             rm -rf -- "$generation"
             return 1
         fi
+    else
+        # stunnel needs one certificate to initialize CApath. Discard this key.
+        openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -noenc -days 1 -subj '/CN=NetStorage empty allowlist' \
+            -addext 'extendedKeyUsage=serverAuth' -keyout /dev/null \
+            -out "$generation/empty.pem" 2>/dev/null || return 1
     fi
     openssl rehash "$generation"
     ln -s "$generation" "$root/next"

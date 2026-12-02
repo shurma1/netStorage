@@ -110,8 +110,8 @@ def initialize(ip):
 
 
 def windows_files():
-    files = {path.name: path.read_bytes() for path in WINDOWS.iterdir()
-             if path.suffix.casefold() in (".ps1", ".cmd", ".bat", ".txt")}
+    files = {path.name: path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+             for path in WINDOWS.iterdir() if path.suffix.casefold() in (".ps1", ".cmd", ".bat", ".txt")}
     staging = WINDOWS / "binstaging"
     for line in (staging / "SHA256SUMS.txt").read_text().splitlines():
         checksum, name = line.split()

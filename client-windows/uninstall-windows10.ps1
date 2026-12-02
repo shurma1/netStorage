@@ -1,4 +1,3 @@
-#requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:ProgramData 'NetStorage'
 $Install = Join-Path $Root 'stunnel'
@@ -8,6 +7,12 @@ $HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $drive = Get-SmbMapping -LocalPath 'Z:' -ErrorAction SilentlyContinue
 if ($drive.RemotePath -ieq '\\NETSTORAGE\storage') {
     Remove-SmbMapping -LocalPath 'Z:' -UpdateProfile -Force
+}
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $result = Start-Process powershell.exe -Verb RunAs -Wait -PassThru `
+        -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    exit $result.ExitCode
 }
 $service = Get-CimInstance Win32_Service -Filter "Name='stunnel'"
 if ($service -and $service.PathName -like "*$(Join-Path $Install 'bin\stunnel.exe')*") {

@@ -53,7 +53,7 @@ def cert_serial(request):
     return serial.upper().lstrip("0") or "0"
 
 
-def certificate_user(request):
+def certificate_user(request: Request):
     proxy(request)
     serial = cert_serial(request)
     with connection() as db:
