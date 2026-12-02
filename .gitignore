@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.sqlite*
+*.pem
+*.p12
+*.zip
+*.img
+client-windows/binstaging/
