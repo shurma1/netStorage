@@ -1,0 +1,107 @@
+name: Build and release
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - run: |
+          bash -n autoinstall.sh install/volume.sh containers/samba/entrypoint.sh containers/stunnel/allowlist-watcher.sh
+          node --check containers/web/static/app.js
+
+  images:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        component: [samba, stunnel, api, web]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPONENT: ${{ matrix.component }}
+          PUBLISH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/$COMPONENT"
+          options=(--platform linux/amd64 --tag "$image:$GITHUB_SHA")
+          if [[ $PUBLISH == true ]]; then
+            printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            options+=(--push --metadata-file "$COMPONENT.json")
+          else
+            options+=(--load)
+          fi
+          docker buildx build "${options[@]}" -f "containers/$COMPONENT/Dockerfile" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          if [[ $PUBLISH == true ]]; then
+            { printf '%s@' "$image"; jq -r '."containerimage.digest"' "$COMPONENT.json"; } > "$COMPONENT.digest"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
+        with:
+          name: digest-${{ matrix.component }}
+          path: ${{ matrix.component }}.digest
+          retention-days: 7
+
+  release-pr:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
+    needs: images
+    runs-on: ubuntu-latest
+    concurrency: netstorage-release
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+      - name: Update the installer
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          installer = Path("autoinstall.sh")
+          text = installer.read_text()
+          replacement = ["# BEGIN RELEASE", "RELEASE_REPO=" + os.environ["GITHUB_REPOSITORY"],
+                         "RELEASE_REF=" + os.environ["GITHUB_SHA"]]
+          for component in ("samba", "stunnel", "api", "web"):
+              image = Path(f"{component}.digest").read_text().strip()
+              if not re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}", image):
+                  raise SystemExit(f"Invalid digest for {component}")
+              replacement.append(f"IMAGE_{component.upper()}={image}")
+          replacement.append("# END RELEASE")
+          result, occurrences = re.subn(r"(?ms)^# BEGIN RELEASE\n.*?^# END RELEASE$", "\n".join(replacement), text)
+          if occurrences != 1:
+              raise SystemExit("Expected one release block")
+          installer.write_text(result)
+          PY
+      - name: Open release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- autoinstall.sh; then exit 0; fi
+          branch="release/images-$GITHUB_RUN_ID"
+          git switch -c "$branch"
+          git add autoinstall.sh
+          git commit -m 'Pin release images'
+          git push -u origin "$branch"
+          printf '%s\n' 'Updates all four GHCR image digests and pins the installer assets to the build revision.' > "$RUNNER_TEMP/netstorage-pr.txt"
+          gh pr create --head "$branch" --base "$DEFAULT_BRANCH" --title 'Pin release images' --body-file "$RUNNER_TEMP/netstorage-pr.txt"

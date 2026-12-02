@@ -1,0 +1,83 @@
+name: netstorage
+x-service: &service
+  restart: unless-stopped
+  networks: [netstorage-internal]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+x-health: &health
+  interval: 15s
+  timeout: 4s
+  retries: 5
+  start_period: 10s
+services:
+  samba:
+    <<: *service
+    image: ${IMAGE_SAMBA:?Set IMAGE_SAMBA}
+    hostname: netstorage
+    cap_add: [SYS_ADMIN]
+    environment:
+      VOLUME_ID: ${VOLUME_ID:?Set VOLUME_ID}
+      SVC_SMB_PASSWORD: ${SVC_SMB_PASSWORD:?Set SVC_SMB_PASSWORD}
+      INTERNAL_RPC_SECRET: ${INTERNAL_RPC_SECRET:?Set INTERNAL_RPC_SECRET}
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:-/mnt/netstorage-data}
+        target: /data
+        bind: {create_host_path: false}
+      - ${STATE_DIR:-.}/samba-state/etc:/etc/samba
+      - ${STATE_DIR:-.}/samba-state/lib:/var/lib/samba
+      - ${STATE_DIR:-.}/samba-state/users:/var/lib/netstorage-users
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python3", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:9001/health', timeout=2).close()"]
+  api:
+    <<: *service
+    image: ${IMAGE_API:?Set IMAGE_API}
+    environment:
+      INTERNAL_RPC_SECRET: ${INTERNAL_RPC_SECRET:?Set INTERNAL_RPC_SECRET}
+      WEB_RPC_SECRET: ${WEB_RPC_SECRET:?Set WEB_RPC_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      TOTP_ENC_KEY: ${TOTP_ENC_KEY:?Set TOTP_ENC_KEY}
+      SERVER_IP: ${SERVER_IP:?Set SERVER_IP}
+      STUNNEL_PORT: ${STUNNEL_PORT:-8445}
+    volumes:
+      - ${STATE_DIR:-.}/db:/app/data
+      - ${STATE_DIR:-.}/pki:/pki
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+  stunnel:
+    <<: *service
+    image: ${IMAGE_STUNNEL:?Set IMAGE_STUNNEL}
+    depends_on:
+      samba: {condition: service_healthy}
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${STUNNEL_PORT:-8445}:8445/tcp"
+    volumes:
+      - ${STATE_DIR:-.}/pki/server:/pki/server:ro
+      - ${STATE_DIR:-.}/pki/allowed:/pki/allowed:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "test -s /run/stunnel.pid && kill -0 \"$$(cat /run/stunnel.pid)\" && bash -c 'true </dev/tcp/127.0.0.1/8445'"]
+  web:
+    <<: *service
+    image: ${IMAGE_WEB:?Set IMAGE_WEB}
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      WEB_RPC_SECRET: ${WEB_RPC_SECRET:?Set WEB_RPC_SECRET}
+      NGINX_ENVSUBST_FILTER: "^WEB_RPC_SECRET$"
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${ADMIN_PANEL_PORT:-8443}:443/tcp"
+    volumes:
+      - ${STATE_DIR:-.}/pki/server:/pki/server:ro
+      - ${STATE_DIR:-.}/pki/ca/ca.crt:/pki/ca/ca.crt:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8081/health"]
+networks:
+  netstorage-internal:
+    driver: bridge

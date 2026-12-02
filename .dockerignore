@@ -1,0 +1,11 @@
+.git
+.venv
+.env
+.env.*
+PLAN.md
+README.md
+tests
+.github
+**/__pycache__
+**/*.pyc
+client-windows/binstaging
