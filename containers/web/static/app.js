@@ -288,10 +288,12 @@ async function refreshFiles(path = '') {
 }
 
 async function renderFiles() {
-  const result = await api('/users?active=true');
-  const accounts = result.items.filter(user => user.role === 'user');
-  const allowed = await Promise.all(accounts.length === 50 && result.has_more ? [api('/users?active=true&page=2')] : []);
-  for (const next of allowed) accounts.push(...next.items.filter(user => user.role === 'user'));
+  const accounts = [];
+  for (let number = 1; ; number++) {
+    const result = await api(`/users?active=true&page=${number}`);
+    accounts.push(...result.items.filter(user => user.role === 'user'));
+    if (!result.has_more) break;
+  }
   if (!accounts.some(user => String(user.id) === selectedUser)) selectedUser = String(accounts[0]?.id || '');
   if (tab !== 'files') return;
   const details = el('div');
@@ -327,8 +329,8 @@ async function renderFiles() {
     const permissions = await api(`/fs/permissions?path=${encodeURIComponent(path)}`);
     if (selectedPath !== path) return;
     details.replaceChildren(el('h3', {class: 'path'}, path || '/'), table(
-      ['Субъект', 'Маска', 'Наследование'], permissions.aces.map(entry => [
-        entry.username, entry.mask, entry.flags & 16 ? 'Унаследовано' : entry.flags & 3 ? 'Передаётся потомкам' : 'Этот объект',
+      ['Субъект', 'Доступ', 'Наследование'], permissions.aces.map(entry => [
+        entry.username, aceLabel(entry), entry.flags & 16 ? 'Унаследовано' : entry.flags & 3 ? 'Передаётся потомкам' : 'Этот объект',
       ]), 'Записей нет'));
     await showGrants();
   }
@@ -384,6 +386,13 @@ async function renderFiles() {
   main.replaceChildren(el('h1', {}, 'Файлы и права'), el('div', {class: 'cols'},
     el('section', {class: 'card'}, el('h2', {}, 'Дерево'), controls, hierarchy, details), right));
   await Promise.all([root.expand(), showDetails()]);
+}
+
+function aceLabel(entry) {
+  const mask = Number(entry.mask);
+  const mode = mask & 0x40000 ? 'Управление правами' : mask & 6 ? 'Чтение и запись'
+    : mask & 1 ? 'Чтение' : mask & 0x20000 ? 'Чтение прав' : entry.mask;
+  return entry.type === 1 ? `Запрет · ${mode}` : mode;
 }
 
 async function renderSystem() {

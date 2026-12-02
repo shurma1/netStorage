@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 PASSWORD = "UserValidationPass11!"
+COMPOSE = ("docker", "compose", "-f", "/opt/netstorage/docker-compose.yml")
 
 
 def otp(secret):
@@ -141,6 +142,29 @@ def smb(port, username, password, command):
                           capture_output=True, text=True, timeout=15)
 
 
+def has_session(admin, username):
+    return any(session.get("username") == username for session in admin.api("/system/status")["sessions"])
+
+
+@contextmanager
+def live_session(admin, port, username):
+    with subprocess.Popen(["smbclient", "//127.0.0.1/storage", "-p", str(port),
+                           "-U", f"NETSTORAGE/{username}%{PASSWORD}"], stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+        try:
+            for _ in range(10):
+                if has_session(admin, username):
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError(f"No live SMB session for {username}")
+            yield
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+
+
 def ok(result):
     assert result.returncode == 0 and "NT_STATUS_" not in result.stdout, (result.stdout, result.stderr)
     return result.stdout
@@ -222,9 +246,8 @@ def run(args, password, temporary):
         permissions = admin.api("/fs/permissions?path=Validation/Project/Child/alice.txt")
         inherited = [entry for entry in permissions["aces"] if entry["username"] == alice["username"]]
         assert inherited and all(entry["flags"] & 16 for entry in inherited), permissions
-        attempt = subprocess.run(["docker", "compose", "-f", "/opt/netstorage/docker-compose.yml", "exec", "-T",
-                                  "samba", "smbcacls", "//127.0.0.1/storage", "Validation/Project/Child/alice.txt",
-                                  "-U", f"{alice['username']}%{PASSWORD}",
+        attempt = subprocess.run([*COMPOSE, "exec", "-T", "samba", "smbcacls", "//127.0.0.1/storage",
+                                  "Validation/Project/Child/alice.txt", "-U", f"{alice['username']}%{PASSWORD}",
                                   "--add=ACL:S-1-1-0:ALLOWED/0/FULL"], capture_output=True, text=True, timeout=10)
         denied(attempt)
         admin.job(admin.api("/fs/permissions/apply", "POST",
@@ -254,7 +277,14 @@ def run(args, password, temporary):
         ok(probe)
 
         cert = admin.api(f"/users/{bob['id']}/certificates")[0]
-        admin.api(f"/certificates/{cert['id']}/revoke", "POST", {})
+        with live_session(admin, bob_port, "valbobby"):
+            admin.api(f"/certificates/{cert['id']}/revoke", "POST", {})
+            for _ in range(10):
+                if not has_session(admin, "valbobby"):
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError("Certificate revocation left an active SMB session")
         for _ in range(12):
             probe = smb(bob_port, "valbobby", PASSWORD, "ls")
             if probe.returncode != 0:
@@ -270,6 +300,15 @@ def run(args, password, temporary):
         assert state["disks"]["storage"]["total"] > 9 * 2 ** 30
         assert admin.api("/audit?limit=5")
         print("Account rename, suspension, certificate revoke and reissue, UID allocation, status and audit passed")
+        print("Certificate revocation closed a live SMB session")
+
+        sid = subprocess.check_output([*COMPOSE, "exec", "-T", "samba", "net", "getlocalsid"], text=True)
+        subprocess.run([*COMPOSE, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "60", "samba"],
+                       check=True, capture_output=True, timeout=70)
+        after = subprocess.check_output([*COMPOSE, "exec", "-T", "samba", "net", "getlocalsid"], text=True)
+        assert sid == after, (sid, after)
+        ok(smb(alice_port, alice["username"], PASSWORD, "ls"))
+        print("Samba SID, login and SMB tunneling survived container recreation")
 
 
 if __name__ == "__main__":

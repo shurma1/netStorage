@@ -116,14 +116,15 @@ docker_rotation() {
 release_images() {
     if $LOCAL; then
         [[ -f $HERE/docker-compose.yml && -d $HERE/containers ]] || fail '--local requires the source checkout.'
-        local service
+        local service tag
+        tag="source-$(openssl rand -hex 6)"
         for service in samba stunnel api web; do
-            docker build --tag "netstorage-local/$service:source" -f "$HERE/containers/$service/Dockerfile" "$HERE"
+            docker build --tag "netstorage-local/$service:$tag" -f "$HERE/containers/$service/Dockerfile" "$HERE"
         done
-        IMAGE_SAMBA=netstorage-local/samba:source
-        IMAGE_STUNNEL=netstorage-local/stunnel:source
-        IMAGE_API=netstorage-local/api:source
-        IMAGE_WEB=netstorage-local/web:source
+        IMAGE_SAMBA="netstorage-local/samba:$tag"
+        IMAGE_STUNNEL="netstorage-local/stunnel:$tag"
+        IMAGE_API="netstorage-local/api:$tag"
+        IMAGE_WEB="netstorage-local/web:$tag"
     else
         local address
         for address in "$IMAGE_SAMBA" "$IMAGE_STUNNEL" "$IMAGE_API" "$IMAGE_WEB"; do
@@ -281,10 +282,27 @@ firewall() {
         ssh_port=$(awk '{print $4}' <<< "$SSH_CONNECTION")
         [[ $ssh_port == 22 ]] || ufw allow "$ssh_port/tcp"
     fi
-    ufw allow "$(setting ADMIN_PANEL_PORT)/tcp" comment 'NetStorage panel'
-    ufw allow "$(setting STUNNEL_PORT)/tcp" comment 'NetStorage tunnel'
+    firewall_port "$(setting ADMIN_PANEL_PORT)" 'NetStorage panel'
+    firewall_port "$(setting STUNNEL_PORT)" 'NetStorage tunnel'
     ufw --force enable
     echo 'Docker publishes the HTTPS and TLS tunnel ports directly. SMB port 445 remains internal.'
+}
+
+firewall_port() {
+    local port=$1 description=$2
+    if ! ufw show added | awk -v rule="ufw allow $port/tcp" '
+        $0 == rule || index($0, rule " comment ") == 1 { found = 1 }
+        END { exit !found }'; then
+        ufw allow "$port/tcp" comment "$description"
+        printf '%s\n' "$port" >> "$STATE/.firewall-ports"
+    fi
+}
+
+use_release_images() {
+    local service
+    for service in IMAGE_SAMBA IMAGE_STUNNEL IMAGE_API IMAGE_WEB; do
+        update_setting "$service" "${!service}"
+    done
 }
 
 upgrade() {
@@ -292,10 +310,7 @@ upgrade() {
     local old="$STATE/.upgrade.env" candidate="$STATE/.upgrade.compose.yml"
     cp -p "$ENV_FILE" "$old"
     cp -p "$STATE/docker-compose.yml" "$candidate"
-    local service
-    for service in IMAGE_SAMBA IMAGE_STUNNEL IMAGE_API IMAGE_WEB; do
-        update_setting "$service" "${!service}"
-    done
+    use_release_images
     source_file docker-compose.yml "$STATE/docker-compose.yml" 0600
     if { $LOCAL || compose pull; } && compose up -d --wait --wait-timeout 180; then
         rm -f "$old" "$candidate"
@@ -312,10 +327,13 @@ uninstall() {
     [[ -f $ENV_FILE ]] || fail 'NetStorage installation not found.'
     if $PURGE; then confirm 'Permanently delete the NetStorage volume, database and PKI?'; fi
     compose down --remove-orphans
-    if command -v ufw >/dev/null; then
-        for port in "$(setting ADMIN_PANEL_PORT)" "$(setting STUNNEL_PORT)"; do
+    if command -v ufw >/dev/null && [[ -f $STATE/.firewall-ports ]]; then
+        local port
+        while read -r port; do
+            [[ $port =~ ^[0-9]{4,5}$ ]] || continue
             ufw --force delete allow "$port/tcp" >/dev/null 2>&1 || true
-        done
+        done < "$STATE/.firewall-ports"
+        rm -f "$STATE/.firewall-ports"
     fi
     if [[ -f $VOLUME_UNIT ]]; then
         rm -f "$DOCKER_DROPIN"
@@ -362,7 +380,7 @@ if $LOCAL; then release_images; fi
 docker_rotation
 install -d -m 0700 "$STATE" "$STATE/samba-state" "$STATE/samba-state/"{etc,lib,users}
 install -d -m 0700 -o 10001 -g 10001 "$STATE/db" "$STATE/pki"
-if [[ ! -f $ENV_FILE ]]; then write_environment; fi
+if [[ ! -f $ENV_FILE ]]; then write_environment; else use_release_images; fi
 login=$(setting ADMIN_LOGIN)
 source_file docker-compose.yml "$STATE/docker-compose.yml" 0600
 if ! $LOCAL; then compose pull; fi
@@ -381,7 +399,10 @@ if [[ ! -f $STATE/.bootstrapped ]]; then
         fail 'Administrator bootstrap failed. For certificate recovery, use manage.py issue-admin.'
     fi
     unset admin_password
-    zipname="/root/netstorage-admin-$(openssl rand -hex 8).zip"
+    serial=$(python3 -c 'from zipfile import ZipFile; import sys; sys.stdout.buffer.write(ZipFile(sys.argv[1]).read("client.pem"))' "$zipfile" |
+        openssl x509 -noout -serial | cut -d= -f2)
+    [[ $serial =~ ^[0-9A-F]{1,40}$ ]] || fail 'The administrator bundle has no certificate serial.'
+    zipname="/root/netstorage-admin-$serial.zip"
     mv "$zipfile" "$zipname"
     touch "$STATE/.bootstrapped"
     printf 'Administrator bundle: %s\nPKCS#12 password: %s\n' "$zipname" "$p12_password"
