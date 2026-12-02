@@ -1,0 +1,69 @@
+:root {
+  color-scheme: light;
+  font: 15px/1.5 system-ui, sans-serif;
+  color: #172826;
+  background: #edf2ef;
+  --surface: #fff;
+  --line: #d3ded7;
+  --accent: #165a47;
+  --muted: #50665d;
+  --danger: #8e2738;
+}
+* { box-sizing: border-box }
+body { margin: 0 }
+[hidden] { display: none !important }
+.top {
+  min-height: 65px; padding: 10px clamp(14px, 4vw, 52px); display: flex; flex-wrap: wrap;
+  align-items: center; gap: 12px 26px; background: #142e27; color: white;
+}
+.brand { font-size: 1.33rem; letter-spacing: -.03em }
+nav { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 }
+button, input, select { font: inherit; border-radius: 6px }
+button { background: var(--accent); color: white; border: 1px solid transparent; padding: 8px 13px; cursor: pointer }
+button:hover { filter: brightness(1.13) }
+button:disabled { opacity: .48; cursor: default }
+nav button { background: transparent; padding-inline: 12px }
+nav button[aria-current] { background: #396454 }
+input, select { border: 1px solid #aebfb4; background: white; padding: 8px 10px; min-width: 0; color: inherit }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 3px solid #648dc2; outline-offset: 2px;
+}
+main { margin: 32px auto; width: min(1200px, calc(100% - 32px)) }
+h1 { margin: 0 0 18px; font-size: clamp(1.5rem, 3vw, 2.2rem); letter-spacing: -.04em }
+h2 { margin: 0 0 12px; font-size: 1.15rem }
+h3 { margin: 0 0 8px; font-size: 1rem }
+p { margin: 0 0 12px }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin-bottom: 14px }
+.auth { max-width: 460px; margin: min(10vh, 85px) auto }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start }
+.stack { display: grid; gap: 12px }
+.stack label { display: grid; gap: 4px }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center }
+.toolbar input { flex: 1 1 160px }
+.secondary { background: #e8f0ea; color: #214e3f; border-color: #cee0d4 }
+.danger { background: #f9eaed; color: var(--danger); border-color: #f2cdd5 }
+.muted { color: var(--muted) }
+.alert { color: var(--danger); font-weight: 600 }
+.table { overflow-x: auto }
+table { width: 100%; border-collapse: collapse; text-align: left }
+th, td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere }
+th { font-weight: 650; color: var(--muted) }
+td .toolbar { margin: 0 }
+td button { padding: 6px 9px }
+.tree { max-height: 55vh; overflow-y: auto }
+.tree ul { list-style: none; padding-inline-start: 18px; margin: 2px 0 }
+.tree > ul { padding-inline-start: 0 }
+.tree button { text-align: left; background: transparent; color: inherit; padding: 4px 8px; overflow-wrap: anywhere }
+.tree button[aria-current] { background: #d9eae1 }
+.tree .toggle { width: 25px; padding-inline: 4px }
+.path { overflow-wrap: anywhere; font-family: ui-monospace, monospace }
+progress { accent-color: var(--accent); max-width: 100% }
+dialog { width: min(510px, calc(100% - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 10px }
+dialog::backdrop { background: #132821a0 }
+dialog .toolbar { margin: 8px 0 0 }
+#toast { position: fixed; bottom: 18px; right: 18px; max-width: min(420px, 90vw); padding: 14px; border-radius: 8px;
+  background: #142e27; color: white; white-space: pre-wrap }
+#toast.error { background: #782335 }
+.qr { width: 190px; max-width: 100%; margin: auto }
+.codes { columns: 2; padding-left: 24px; font-family: ui-monospace, monospace }
+@media (max-width: 750px) { .cols { grid-template-columns: 1fr } .card { padding: 14px } }
