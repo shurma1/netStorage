@@ -55,24 +55,32 @@ def validate(requests, records, directory_at):
         sid = request["sid"]
         if not location or sid not in regular:
             raise policy.Problem(403, "Grants require a non-root path and a regular user")
-        owner = records.get(location[0])
-        if owner and owner["sid"] != sid:
-            raise policy.Problem(403, "Grants inside another user's home are unavailable")
-        if owner and len(location) == 1:
-            raise policy.Problem(403, "Home access is managed by NetStorage")
         access = request.get("access")
         directory = directory_at(location)
+        if request.get("recursive") and not directory:
+            raise policy.Problem(422, "Recursive permission changes require a folder")
         if access == "rw" and not directory:
             raise policy.Problem(422, "Write access is available only on folders")
-        overrides[location, sid] = {"rw": policy.MODIFY, "ro": policy.READ, None: None}[access]
+        override = request.get("override", False)
+        if not directory and (access == "none" or override):
+            raise policy.Problem(422, "Inheritance can be overridden only on folders")
+        if access == "none":
+            rule = policy.AccessRule(deny=policy.FULL)
+        elif access == "ro":
+            rule = policy.AccessRule(policy.READ, policy.WRITE_ACCESS if override else 0)
+        elif access == "rw":
+            rule = policy.AccessRule(policy.MODIFY)
+        elif access is None:
+            rule = None
+        else:
+            raise policy.Problem(422, "Invalid access level")
+        overrides[location, sid] = rule
     return overrides
 
 
 def reconcile(conn, records, requests=(), scrub=(), report=lambda progress: None):
     entries = files.snapshot(conn)
     regular = {data["sid"] for data in records.values() if data["role"] == "user"}
-    home_paths = {(login,): data["sid"] for login, data in records.items()
-                  if data["role"] == "user" and (login,) in entries}
 
     def directory_at(location):
         if location not in entries:
@@ -80,8 +88,9 @@ def reconcile(conn, records, requests=(), scrub=(), report=lambda progress: None
         return entries[location][0]
 
     overrides = validate(requests, records, directory_at)
+    recursive = {(policy.path(request["path"]), request["sid"]) for request in requests if request.get("recursive")}
     report(20)
-    changes, grants, drift = policy.plan(entries, regular, home_paths, overrides, scrub)
+    changes, grants, drift = policy.plan(entries, regular, overrides, scrub, recursive=recursive)
     total = len(changes)
     # Publish explicit grants before derived ACEs so an interrupted job can reconcile.
     targets = {location for location, _ in overrides}
@@ -101,8 +110,6 @@ def create(body, records, conn):
     current = records.get(login)
     if current and (current["uid"] != uid or current["role"] != role):
         raise policy.Problem(409, "Account already exists")
-    if not current and role == "user" and os.path.lexists(f"{files.ROOT}/{login}"):
-        raise policy.Problem(409, "Home path already exists")
     if role == "admin" and any(record["role"] == "admin" and user != login for user, record in records.items()):
         raise policy.Problem(409, "An administrator already exists")
     accounts.unix_account(login, uid)
@@ -122,16 +129,10 @@ def create(body, records, conn):
     else:
         root_aces = [entry for entry in files.descriptor_aces(files.read_acl(conn, ())) if entry[0] != sid]
         files.set_acl(conn, (), root_aces + [policy.ace(sid, policy.READ)])
-        if not os.path.lexists(f"{files.ROOT}/{login}"):
-            conn.mkdir(login)
-        location = (login,)
-        aces = [entry for entry in files.descriptor_aces(files.read_acl(conn, location)) if entry[0] != sid]
-        aces.insert(0, policy.ace(sid, policy.MODIFY, policy.INHERIT))
-        files.set_acl(conn, location, aces, owner=sid)
     return {"sid": sid}
 
 
-def update(body, records, conn):
+def update(body, records):
     login = policy.username(body["username"])
     target = policy.username(body.get("new_username") or login)
     record = records.get(login)
@@ -140,19 +141,15 @@ def update(body, records, conn):
         if not match or match["sid"] != body.get("sid"):
             raise policy.Problem(404, "Account not found")
         login, record = target, match
+    if record["role"] == "admin":
+        raise policy.Problem(403, "The administrator cannot be edited")
     if target != login:
-        if target in records or accounts.exists(target) or os.path.lexists(f"{files.ROOT}/{target}"):
-            raise policy.Problem(409, "Destination username or home path already exists")
+        if target in records or accounts.exists(target):
+            raise policy.Problem(409, "Destination username already exists")
         kick(login)
         db = accounts.account_db()
         db.rename_sam_account(db.getsampwnam(login), target)
         records[target] = records.pop(login)
-        if record["role"] == "user":
-            try:
-                conn.rename(login, target)
-            except NTSTATUSError:
-                db.rename_sam_account(db.getsampwnam(target), login)
-                raise
         accounts.save(records)
     if body.get("password") is not None:
         accounts.password(target, body["password"])
@@ -174,11 +171,6 @@ def delete(body, records, conn):
     remaining = records.copy()
     del remaining[login]
     result = reconcile(conn, remaining, scrub=(record["sid"],))
-    if os.path.lexists(f"{files.ROOT}/{login}"):
-        archived = f"{login}__deleted"
-        if os.path.lexists(f"{files.ROOT}/{archived}"):
-            archived += f"_{record['uid']}"
-        conn.rename(login, archived)
     accounts.run("smbpasswd", "-x", login)
     if accounts.exists(login):
         accounts.run("userdel", login)
@@ -219,7 +211,7 @@ def dispatch(route, body):
     if route == "/status":
         return {"sessions": sessions(), "disk": usage(files.ROOT), "uptime": int(time.monotonic() - STARTED)}
     if route == "/tree":
-        return files.tree(policy.path(body["path"]))
+        return files.tree(policy.path(body["path"]), include_access=body.get("include_access", False))
     if route == "/permissions":
         descriptor = files.read_acl(files.smb_connect(), policy.path(body["path"]))
         mapping = {record["sid"]: login for login, record in accounts.load().items()}
@@ -237,13 +229,13 @@ def dispatch(route, body):
         if route == "/kick":
             kick(policy.username(body["username"]))
             return {}
-        records = accounts.load()
-        conn = files.smb_connect()
-        if route in ("/create", "/update", "/delete"):
-            action = {"/create": create, "/update": update, "/delete": delete}[route]
-            return action(body, records, conn)
+        if route == "/update":
+            return update(body, accounts.load())
+        if route in ("/create", "/delete"):
+            action = {"/create": create, "/delete": delete}[route]
+            return action(body, accounts.load(), files.smb_connect())
         if route.startswith("/fs/"):
-            return files.mutation(route.removeprefix("/fs/"), body, records, conn)
+            return files.mutation(route.removeprefix("/fs/"), body, files.smb_connect())
     raise policy.Problem(404, "RPC endpoint not found")
 
 

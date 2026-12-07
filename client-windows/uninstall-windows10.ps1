@@ -33,5 +33,11 @@ if (Test-Path -LiteralPath $InstanceFile) {
 $hosts = @(Get-Content -LiteralPath $HostsFile | Where-Object { $_ -notmatch '# NetStorage$' })
 [IO.File]::WriteAllLines($HostsFile, [string[]]$hosts, [Text.Encoding]::ASCII)
 Get-NetFirewallRule -Name 'NetStorageTunnel' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Remove-ItemProperty -Path 'HKLM:\SOFTWARE\NetStorage' -Name SmbPort -ErrorAction SilentlyContinue
+$SmbServerState = Join-Path $Root 'smb-server-state.json'
+if (Test-Path -LiteralPath $SmbServerState) {
+    . (Join-Path $PSScriptRoot 'smb-server-state.ps1')
+    Restore-NetStorageSmbServer $SmbServerState
+}
 if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
 Write-Host 'If Explorer still shows Z:, disconnect the NetStorage drive from your regular Windows session.'

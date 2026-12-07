@@ -14,15 +14,8 @@ CREATE TABLE IF NOT EXISTS users (
     uid INTEGER NOT NULL UNIQUE,
     sid TEXT UNIQUE,
     role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
-    password_hash TEXT NOT NULL,
-    totp_secret_enc TEXT,
-    totp_enabled INTEGER NOT NULL DEFAULT 0,
-    totp_last_step INTEGER NOT NULL DEFAULT -1,
-    failed_logins INTEGER NOT NULL DEFAULT 0,
-    locked_until INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     provisioned INTEGER NOT NULL DEFAULT 0,
-    version INTEGER NOT NULL DEFAULT 0,
     deleted_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -68,12 +61,6 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at INTEGER NOT NULL,
     finished_at INTEGER
 );
-CREATE TABLE IF NOT EXISTS recovery_codes (
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    hash TEXT NOT NULL,
-    used_at INTEGER,
-    PRIMARY KEY (user_id, hash)
-);
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor TEXT NOT NULL,
@@ -107,6 +94,14 @@ def initialize():
     with connection() as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript(SCHEMA)
+        db.execute("PRAGMA secure_delete=ON")
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+        for column in ("password_hash", "totp_secret_enc", "totp_enabled", "totp_last_step",
+                       "failed_logins", "locked_until", "version"):
+            if column in columns:
+                db.execute(f"ALTER TABLE users DROP COLUMN {column}")
+        db.execute("DROP TABLE IF EXISTS recovery_codes")
 
 
 def audit(db, actor, action, target="", details=None, ip=""):
@@ -115,15 +110,14 @@ def audit(db, actor, action, target="", details=None, ip=""):
                (actor, action, str(target), json.dumps(details or {}, ensure_ascii=False), ip, now()))
 
 
-def reserve(db, username, password_hash, role="user"):
+def reserve(db, username, role="user"):
     db.execute("BEGIN IMMEDIATE")
     existing = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
     if existing:
         return existing
     uid = db.execute("UPDATE uid_counter SET next_value=next_value+1 WHERE id=1 RETURNING next_value-1").fetchone()[0]
-    identifier = db.execute("""INSERT INTO users(username, uid, role, password_hash, created_at, updated_at)
-                               VALUES (?, ?, ?, ?, ?, ?)""",
-                            (username, uid, role, password_hash, now(), now())).lastrowid
+    identifier = db.execute("""INSERT INTO users(username, uid, role, created_at, updated_at)
+                               VALUES (?, ?, ?, ?, ?)""", (username, uid, role, now(), now())).lastrowid
     return db.execute("SELECT * FROM users WHERE id=?", (identifier,)).fetchone()
 
 

@@ -1,10 +1,7 @@
 """Run against a fresh loopback-bound installation on Linux with smbclient installed."""
 
 import argparse
-import base64
 import hashlib
-import hmac
-import http.cookiejar
 import io
 import json
 import re
@@ -12,12 +9,12 @@ import select
 import socket
 import socketserver
 import ssl
-import struct
 import subprocess
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from contextlib import contextmanager
@@ -25,15 +22,6 @@ from pathlib import Path
 
 PASSWORD = "UserValidationPass11!"
 COMPOSE = ("docker", "compose", "-f", "/opt/netstorage/docker-compose.yml")
-
-
-def otp(secret):
-    key = base64.b32decode(secret)
-    counter = struct.pack(">Q", int(time.time()) // 30)
-    digest = hmac.new(key, counter, hashlib.sha1).digest()
-    offset = digest[-1] & 15
-    value = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
-    return f"{value % 1000000:06d}"
 
 
 def bundle(archive, directory):
@@ -52,6 +40,9 @@ def bundle(archive, directory):
                 (directory / name).write_bytes(content)
         assert any(name.endswith("-win64-installer.exe") for name in names)
         assert "netstorage-loopback.exe" in names
+        assert "smb-server-state.ps1" in names
+        assert b"accept = 10.255.255.2:445" in files.read("stunnel.conf").splitlines()
+        assert b"/TCPPORT" not in files.read("connect-z.bat").upper()
         return names
 
 
@@ -67,9 +58,8 @@ class Client:
     def __init__(self, base, context):
         self.base = base
         self.csrf = None
-        self.browser = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context),
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.browser = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                  urllib.request.HTTPSHandler(context=context))
 
     def request(self, path, method="GET", body=None, status=200, raw=False):
         headers = {}
@@ -186,35 +176,45 @@ def run(args, password, temporary):
     admin = Client(base, tls_context(admin_dir))
     admin.request("/", raw=True)
     admin.request("/internal/cert-check", status=404, raw=True)
-    admin.api("/auth/me", status=401)
-    credentials = {"u": args.login, "p": password}
-    identity = admin.api("/auth/login", "POST", credentials)
-    assert not identity["totp_enabled"]
-    admin.api("/auth/2fa/setup", "POST", {}, status=403)
+    identity = admin.api("/auth/me")
+    assert set(identity) == {"id", "username", "csrf"} and identity["username"] == args.login
+    assert any(user["id"] == identity["id"] for user in admin.api("/users")["items"])
+    admin.api("/auth/login", "POST", {}, status=404)
+    admin.api("/auth/2fa/setup", "POST", {}, status=404)
+    assert admin.api("/fs/reconcile", "POST", status=403)["detail"] == "Invalid CSRF token"
+    admin.csrf = "invalid"
+    assert admin.api("/fs/reconcile", "POST", status=403)["detail"] == "Invalid CSRF token"
     admin.csrf = identity["csrf"]
-    admin.api("/users", status=403)
-    setup = admin.api("/auth/2fa/setup", "POST", {})
-    identity = admin.api("/auth/2fa/confirm", "POST", {"code": otp(setup["secret"])})
-    recovery = identity["recovery_codes"]
-    assert identity["totp_enabled"] and len(recovery) == 10
-    admin.csrf = identity["csrf"]
-    admin.api("/auth/logout", "POST", status=204)
-    credentials["code"] = recovery[0]
-    admin.csrf = admin.api("/auth/login", "POST", credentials)["csrf"]
-    admin.api("/auth/logout", "POST", status=204)
-    admin.api("/auth/login", "POST", credentials, status=401)
-    credentials["code"] = recovery[1]
-    admin.csrf = admin.api("/auth/login", "POST", credentials)["csrf"]
-    print("HTTPS mTLS, CSRF, TOTP enrollment and one-time recovery passed")
+    print("HTTPS mTLS, certificate-only access and CSRF validation passed")
 
+    for fields in ({"username": "valrenamedadmin"}, {"password": PASSWORD}, {"is_active": False}, {}):
+        denied_update = admin.api(f"/users/{identity['id']}", "PATCH", fields, status=403)
+        assert denied_update["detail"] == "The administrator cannot be edited"
+    assert admin.api("/auth/me") == identity
+
+    original_tree = admin.api("/fs/tree")
     alice = admin.api("/users", "POST", {"username": "valalice", "password": PASSWORD}, status=201)
     bob = admin.api("/users", "POST", {"username": "valbob", "password": PASSWORD}, status=201)
+    assert admin.api("/fs/tree") == original_tree
+    assert admin.api(f"/fs/grants?user={alice['id']}")["items"] == []
+    assert admin.api("/users/by-username/valalice")["id"] == alice["id"]
+    admin.api("/users/by-username/valali", status=404)
     alice_dir, bob_dir = temporary / "alice", temporary / "bob"
     for user, directory in ((alice, alice_dir), (bob, bob_dir)):
         user_bundle = admin.api(f"/users/{user['id']}/certificates/issue", "POST", {}, status=201, raw=True)
+        if user == alice:
+            path = f"/users/{user['id']}/certificates"
+            previous = admin.api(path)[0]
+            user_bundle = admin.api(f"{path}/{previous['id']}/reissue", "POST", {}, status=201, raw=True)
+            current, revoked = admin.api(path)
+            assert current["status"] == "active" and current["serial"] != previous["serial"]
+            assert revoked["id"] == previous["id"] and revoked["status"] == "revoked"
+            admin.api(f"{path}/{previous['id']}/reissue", "POST", {}, status=409)
         assert "admin.p12" not in bundle(user_bundle, directory)
     admin.api(f"/users/{alice['id']}/certificates/issue", "POST", {}, status=409)
     Client(base, tls_context(alice_dir)).request("/", raw=True, status=403)
+    for folder in ("valalice", "valbob", "valbobby"):
+        admin.api("/fs/mkdir", "POST", {"parent": "", "name": folder}, status=201)
     admin.api("/fs/mkdir", "POST", {"parent": "", "name": "Validation"}, status=201)
     admin.api("/fs/mkdir", "POST", {"parent": "Validation", "name": "Project"}, status=201)
     admin.api("/fs/mkdir", "POST", {"parent": "Validation/Project", "name": "Child"}, status=201)
@@ -231,21 +231,53 @@ def run(args, password, temporary):
                 break
             time.sleep(1)
         listing = ok(probe)
-        assert "valalice" in listing and "valbob" not in listing and "Validation" not in listing
+        assert all(folder not in listing for folder in ("valalice", "valbob", "valbobby", "Validation"))
         denied(smb(no_cert, alice["username"], PASSWORD, "ls"))
         ok(smb(admin_port, args.login, password, f"cd Validation/Project; put {sample} admin.txt"))
+        ok(smb(admin_port, args.login, password, f"cd valbob; put {sample} retained.txt"))
 
         def grant_payload(user, path, mode):
             return {"changes": [{"user_id": user["id"], "path": path, "access": mode}]}
 
+        def listed_access(parent, name):
+            query = urllib.parse.urlencode({"path": parent, "include_access": "true"})
+            entry = next(item for item in admin.api(f"/fs/tree?{query}") if item["name"] == name)
+            return {item["username"]: (item["access"], item["direct_access"]) for item in entry["access"]}
+
+        assert "valalice" not in listed_access("", "valalice")
         admin.api("/fs/permissions/apply", "POST", grant_payload(alice, "", "rw"), status=403)
-        admin.api("/fs/permissions/apply", "POST", grant_payload(alice, "valbob", "ro"), status=403)
+        admin.job(admin.api("/fs/permissions/apply", "POST", grant_payload(alice, "valbob", "ro"), status=202))
+        assert listed_access("", "valbob")["valalice"] == ("ro", "ro")
         admin.api("/fs/permissions/apply", "POST", grant_payload(alice, "Validation/Project/admin.txt", "rw"), status=422)
         admin.job(admin.api("/fs/permissions/apply", "POST", grant_payload(alice, "Validation/Project", "rw"), status=202))
+        assert "valalice" not in listed_access("", "Validation")
+        assert listed_access("Validation", "Project")["valalice"] == ("rw", "rw")
+        assert listed_access("Validation/Project", "Child")["valalice"] == ("rw", None)
         ok(smb(alice_port, alice["username"], PASSWORD, f"cd Validation/Project/Child; put {sample} alice.txt"))
         permissions = admin.api("/fs/permissions?path=Validation/Project/Child/alice.txt")
         inherited = [entry for entry in permissions["aces"] if entry["username"] == alice["username"]]
         assert inherited and all(entry["flags"] & 16 for entry in inherited), permissions
+        child = "Validation/Project/Child"
+        admin.job(admin.api("/fs/permissions/apply", "POST", {
+            "changes": [{"user_id": alice["id"], "path": child, "access": "ro", "override": True}],
+        }, status=202))
+        assert listed_access("Validation/Project", "Child")["valalice"] == ("ro", "ro")
+        ok(smb(alice_port, alice["username"], PASSWORD, f"cd {child}; ls"))
+        received = temporary / "received.txt"
+        ok(smb(alice_port, alice["username"], PASSWORD, f"cd {child}; get alice.txt {received}"))
+        assert received.read_bytes() == sample.read_bytes()
+        denied(smb(alice_port, alice["username"], PASSWORD, f"cd {child}; put {sample} denied.txt"))
+        admin.job(admin.api("/fs/permissions/apply", "POST", grant_payload(alice, child, "none"), status=202))
+        denied(smb(alice_port, alice["username"], PASSWORD, f"cd {child}; ls"))
+        assert listed_access("Validation", "Project")["valalice"] == ("rw", "rw")
+        admin.job(admin.api("/fs/permissions/apply", "POST", {"deletes": [{"user_id": alice["id"], "path": child}]}, status=202))
+        assert listed_access("Validation/Project", "Child")["valalice"] == ("rw", None)
+        admin.job(admin.api("/fs/permissions/apply", "POST", grant_payload(alice, child, "none"), status=202))
+        admin.job(admin.api("/fs/permissions/apply-recursive", "POST",
+                            grant_payload(alice, "Validation/Project", "ro"), status=202))
+        assert listed_access("Validation/Project", "Child")["valalice"] == ("ro", None)
+        ok(smb(alice_port, alice["username"], PASSWORD, f"cd {child}; get alice.txt {received}"))
+        denied(smb(alice_port, alice["username"], PASSWORD, f"cd {child}; put {sample} denied.txt"))
         attempt = subprocess.run([*COMPOSE, "exec", "-T", "samba", "smbcacls", "//127.0.0.1/storage",
                                   "Validation/Project/Child/alice.txt", "-U", f"{alice['username']}%{PASSWORD}",
                                   "--add=ACL:S-1-1-0:ALLOWED/0/FULL"], capture_output=True, text=True, timeout=10)
@@ -258,14 +290,16 @@ def run(args, password, temporary):
         admin.job(admin.api("/fs/permissions/apply", "POST", {
             "deletes": [{"user_id": alice["id"], "path": "Validation/Project"}],
         }, status=202))
+        assert "valalice" not in listed_access("Validation", "Project")
         denied(smb(alice_port, alice["username"], PASSWORD, "cd Validation/Project; ls"))
         ok(smb(bob_port, bob["username"], PASSWORD, "cd Validation/Project; ls"))
-        print("TLS allowlist, isolated homes, inherited ACLs, owner restrictions and grant revocation passed")
+        print("TLS allowlist, manual directory access, inherited ACLs and grant revocation passed")
 
         result = admin.api(f"/users/{bob['id']}", "PATCH", {"username": "valbobby"})
         admin.job(result)
         denied(smb(bob_port, bob["username"], PASSWORD, "ls"))
         ok(smb(bob_port, "valbobby", PASSWORD, "cd Validation/Project; ls"))
+        assert any(entry["name"] == "retained.txt" for entry in admin.api("/fs/tree?path=valbob"))
         admin.api(f"/users/{alice['id']}", "PATCH", {"is_active": False})
         denied(smb(alice_port, alice["username"], PASSWORD, "ls"))
         admin.api(f"/users/{alice['id']}", "PATCH", {"is_active": True})
@@ -293,6 +327,8 @@ def run(args, password, temporary):
         denied(probe)
         admin.api(f"/users/{bob['id']}/certificates/issue", "POST", {}, status=201, raw=True)
         admin.api(f"/users/{bob['id']}", "DELETE")
+        assert any(entry["name"] == "retained.txt" for entry in admin.api("/fs/tree?path=valbob"))
+        assert any(entry["name"] == "valbobby" for entry in admin.api("/fs/tree"))
         reused_login = admin.api("/users", "POST", {"username": "valbobby", "password": PASSWORD}, status=201)
         assert reused_login["uid"] > bob["uid"]
         state = admin.api("/system/status")

@@ -57,7 +57,8 @@ def check_jobs():
             if any(row["user_id"] not in mapping for row in payload):
                 finish(job, {"status": "failed", "error": "A user no longer accepts new grants", "progress": 0})
                 return
-            requests = [{"path": entry["path"], "sid": mapping[entry["user_id"]], "access": entry.get("access")}
+            requests = [{"path": entry["path"], "sid": mapping[entry["user_id"]], "access": entry.get("access"),
+                         "override": entry.get("override", False), "recursive": entry.get("recursive", False)}
                         for entry in payload]
             state = rpc("/run-job", {"job_id": identifier, "requests": requests})
             state = {**state, "status": state["status"] if state["status"] in ("done", "failed") else "running"}

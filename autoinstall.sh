@@ -11,6 +11,9 @@ IMAGE_API=
 IMAGE_WEB=
 # END RELEASE
 
+# Compose takes image references from the selected environment file.
+export -n IMAGE_SAMBA IMAGE_STUNNEL IMAGE_API IMAGE_WEB
+
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 STATE=/opt/netstorage
 IMAGE_DIR=/var/lib/netstorage
@@ -47,7 +50,13 @@ exec 9>/run/lock/netstorage-install.lock
 flock -n 9 || fail 'A NetStorage installation command is already running.'
 
 compose() {
-    docker compose --project-directory "$STATE" --env-file "$ENV_FILE" -f "$STATE/docker-compose.yml" "$@"
+    compose_at "$ENV_FILE" "$STATE/docker-compose.yml" "$@"
+}
+
+compose_at() {
+    local environment=$1 config=$2
+    shift 2
+    docker compose --project-directory "$STATE" --env-file "$environment" -f "$config" "$@"
 }
 
 setting() {
@@ -55,11 +64,11 @@ setting() {
 }
 
 update_setting() {
-    local key=$1 value=$2 temporary
+    local key=$1 value=$2 environment=${3:-$ENV_FILE} temporary
     temporary=$(mktemp "$STATE/.env.XXXXXX")
     awk -v key="$key" -v value="$value" 'index($0, key "=") == 1 {print key "=" value; next} {print}' \
-        "$ENV_FILE" > "$temporary"
-    mv -f "$temporary" "$ENV_FILE"
+        "$environment" > "$temporary"
+    mv -f "$temporary" "$environment"
 }
 
 confirm() {
@@ -230,16 +239,16 @@ ask_port() {
 
 ask_password() {
     local repeated
-    read -rs -p 'Administrator password (15–128 characters): ' admin_password
+    read -rs -p 'Administrator SMB password (15–128 characters): ' admin_password
     printf '\n'
-    read -rs -p 'Repeat administrator password: ' repeated
+    read -rs -p 'Repeat administrator SMB password: ' repeated
     printf '\n'
     [[ $admin_password == "$repeated" && ${#admin_password} -ge 15 && ${#admin_password} -le 128 ]] ||
         fail 'Passwords must match and contain 15 to 128 characters.'
 }
 
 write_environment() {
-    local default_ip secret totp temporary
+    local default_ip temporary
     default_ip=$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1);exit}}')
     ask_ip "$default_ip"
     read -r -p 'Administrator login [admin]: ' login
@@ -251,8 +260,6 @@ write_environment() {
     [[ $admin_port != "$stunnel_port" ]] || fail 'The HTTPS and TLS tunnel ports must differ.'
     local bind_ip=${BIND_IP:-0.0.0.0}
     python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$bind_ip" || fail 'Invalid bind address.'
-    secret=$(openssl rand -base64 32)
-    totp=$(printf '%s' "$secret" | tr '/+' '_-')
     temporary=$(mktemp "$STATE/.env.XXXXXX")
     cat > "$temporary" <<ENV
 IMAGE_SAMBA=$IMAGE_SAMBA
@@ -267,8 +274,6 @@ STUNNEL_PORT=$stunnel_port
 VOLUME_ID=$(openssl rand -hex 16)
 INTERNAL_RPC_SECRET=$(openssl rand -hex 32)
 WEB_RPC_SECRET=$(openssl rand -hex 32)
-JWT_SECRET=$(openssl rand -hex 32)
-TOTP_ENC_KEY=$totp
 SVC_SMB_PASSWORD=$(openssl rand -hex 32)
 ENV
     mv -f "$temporary" "$ENV_FILE"
@@ -299,29 +304,81 @@ firewall_port() {
 }
 
 use_release_images() {
-    local service
+    local environment=${1:-$ENV_FILE} service
     for service in IMAGE_SAMBA IMAGE_STUNNEL IMAGE_API IMAGE_WEB; do
-        update_setting "$service" "${!service}"
+        update_setting "$service" "${!service}" "$environment"
     done
 }
 
-upgrade() {
-    release_images
-    local old="$STATE/.upgrade.env" candidate="$STATE/.upgrade.compose.yml"
-    cp -p "$ENV_FILE" "$old"
-    cp -p "$STATE/docker-compose.yml" "$candidate"
-    use_release_images
-    source_file docker-compose.yml "$STATE/docker-compose.yml" 0600
-    if { $LOCAL || compose pull; } && compose up -d --wait --wait-timeout 180; then
-        rm -f "$old" "$candidate"
-        echo 'NetStorage updated.'
-    else
-        mv -f "$old" "$ENV_FILE"
-        mv -f "$candidate" "$STATE/docker-compose.yml"
-        compose up -d --wait --wait-timeout 180 || true
-        fail 'Update failed. The previous configuration was restored.'
-    fi
+copy_database() {
+    python3 - "$1" "$2" <<'PY'
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+source = Path(sys.argv[1]).as_uri() + '?mode=ro'
+with closing(sqlite3.connect(source, uri=True)) as original, closing(sqlite3.connect(sys.argv[2])) as destination:
+    original.backup(destination)
+    if destination.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        raise SystemExit("SQLite integrity check failed.")
+PY
 }
+
+upgrade() (
+    local backup database_dir database candidate_env candidate_compose next_database_dir
+    local switching=false
+    local database_mount='.services.api.volumes[] | select(.target == "/app/data") | .source'
+    database_dir=$(compose config --format json | jq -er "$database_mount")
+    database="$database_dir/netstorage.sqlite"
+    [[ -f $database ]] || fail "The installed NetStorage database is missing: $database"
+
+    release_images
+    install -d -m 0700 "$STATE/backups"
+    backup=$(mktemp -d "$STATE/backups/update-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
+    cp -p "$ENV_FILE" "$backup/.env"
+    cp -p "$STATE/docker-compose.yml" "$backup/docker-compose.yml"
+
+    candidate_env="$backup/next.env"
+    candidate_compose="$backup/compose.next.yml"
+    cp -p "$ENV_FILE" "$candidate_env"
+    use_release_images "$candidate_env"
+    source_file docker-compose.yml "$candidate_compose" 0600
+    next_database_dir=$(compose_at "$candidate_env" "$candidate_compose" config --format json | jq -er "$database_mount")
+    [[ $database_dir == "$next_database_dir" ]] || fail 'The new configuration points to a different database directory.'
+    if ! $LOCAL; then compose_at "$candidate_env" "$candidate_compose" pull; fi
+    compose_at "$candidate_env" "$candidate_compose" run --rm --no-deps -T api python manage.py check-bundle </dev/null
+
+    recover_upgrade() {
+        local status=$?
+        if ((status == 0)); then return; fi
+        if $switching; then
+            if ! { compose stop web api &&
+                cp -p "$backup/.env" "$ENV_FILE" &&
+                cp -p "$backup/docker-compose.yml" "$STATE/docker-compose.yml" &&
+                copy_database "$backup/netstorage.sqlite" "$database"; }; then
+                printf 'Could not restore the previous installation. Backup: %s\n' "$backup" >&2
+                return
+            fi
+        fi
+        if compose up -d --wait --wait-timeout 180; then
+            printf 'Update failed. The previous installation is running. Backup directory: %s\n' "$backup" >&2
+        else
+            printf 'Update failed, and the previous installation did not become healthy. Backup directory: %s\n' "$backup" >&2
+        fi
+    }
+
+    trap recover_upgrade EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    compose stop web api
+    copy_database "$database" "$backup/netstorage.sqlite"
+    switching=true
+    mv -f "$candidate_env" "$ENV_FILE"
+    mv -f "$candidate_compose" "$STATE/docker-compose.yml"
+    compose up -d --wait --wait-timeout 180
+    printf 'NetStorage updated. Configuration and SQLite backup: %s\n' "$backup"
+)
 
 uninstall() {
     [[ -f $ENV_FILE ]] || fail 'NetStorage installation not found.'
@@ -412,5 +469,5 @@ touch "$STATE/.installed"
 rm -f "$STATE/.uninstalled"
 printf 'Panel: https://%s:%s\nSMB tunnel: %s:%s\n' "$(setting SERVER_IP)" "$(setting ADMIN_PANEL_PORT)" \
     "$(setting SERVER_IP)" "$(setting STUNNEL_PORT)"
-echo 'Import ca.crt and admin.p12, then sign in and enroll 2FA.'
+echo 'Import ca.crt and admin.p12, then open the panel with the administrator certificate.'
 echo 'On Windows, run setup-windows10.cmd as administrator, then map Z: from the regular session.'

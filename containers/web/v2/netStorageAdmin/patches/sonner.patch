@@ -1,0 +1,36 @@
+diff --git a/dist/index.js b/dist/index.js
+index 394dbc2272f43b84642b0f9d5cc7eb1eacb0ffb3..ca8f615f2d80fe7a5f342339a02ad8e5658deda8 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,11 +1,6 @@
+ 'use client';
+-function __insertCSS(code) {
+-  if (!code || typeof document == 'undefined') return
+-  let head = document.head || document.getElementsByTagName('head')[0]
+-  let style = document.createElement('style')
+-  style.type = 'text/css'
+-  head.appendChild(style)
+-  ;style.styleSheet ? (style.styleSheet.cssText = code) : style.appendChild(document.createTextNode(code))
++function __insertCSS() {
++  // The host imports the stylesheet as an external asset for its CSP.
+ }
+ 
+ Object.defineProperty(exports, '__esModule', { value: true });
+diff --git a/dist/index.mjs b/dist/index.mjs
+index c124f821a68f7070647a5a04441d0caa53689662..6bb5976eb0ea529466380590c69ca9be865d1f92 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -1,11 +1,6 @@
+ 'use client';
+-function __insertCSS(code) {
+-  if (!code || typeof document == 'undefined') return
+-  let head = document.head || document.getElementsByTagName('head')[0]
+-  let style = document.createElement('style')
+-  style.type = 'text/css'
+-  head.appendChild(style)
+-  ;style.styleSheet ? (style.styleSheet.cssText = code) : style.appendChild(document.createTextNode(code))
++function __insertCSS() {
++  // The host imports the stylesheet as an external asset for its CSP.
+ }
+ 
+ import React from 'react';

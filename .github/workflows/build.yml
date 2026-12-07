@@ -14,8 +14,19 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
       - run: |
-          bash -n autoinstall.sh install/volume.sh containers/samba/entrypoint.sh containers/stunnel/allowlist-watcher.sh
-          node --check containers/web/static/app.js
+          for script in autoinstall.sh install/volume.sh containers/samba/entrypoint.sh containers/stunnel/allowlist-watcher.sh; do
+            bash -n "$script"
+          done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check the React admin
+        working-directory: containers/web/v2/netStorageAdmin
+        run: |
+          npm install --global pnpm@10.27.0
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm build
 
   images:
     needs: test

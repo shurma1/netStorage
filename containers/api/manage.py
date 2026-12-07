@@ -14,7 +14,7 @@ def main():
     commands.add_parser("init-pki")
     commands.add_parser("renew-server")
     commands.add_parser("check-bundle")
-    for action in ("bootstrap", "reset-2fa", "issue-admin"):
+    for action in ("bootstrap", "issue-admin"):
         command = commands.add_parser(action)
         command.add_argument("username")
     args = parser.parse_args()
@@ -32,7 +32,7 @@ def main():
     if args.command == "bootstrap":
         password = sys.stdin.readline().rstrip("\r\n")
         if not 15 <= len(password) <= 128:
-            parser.error("Provide the administrator password on standard input")
+            parser.error("Provide the administrator's SMB password on standard input")
         user = provision(args.username, password, "admin")
     else:
         with connection() as db:
@@ -40,12 +40,6 @@ def main():
                                  AND provisioned=1 AND deleted_at IS NULL""", (args.username,)).fetchone()
             if not user:
                 parser.error("Active administrator not found")
-            if args.command == "reset-2fa":
-                db.execute("""UPDATE users SET totp_secret_enc=NULL, totp_enabled=0, totp_last_step=-1,
-                              failed_logins=0, locked_until=0, version=version+1 WHERE id=?""", (user["id"],))
-                db.execute("DELETE FROM recovery_codes WHERE user_id=?", (user["id"],))
-                audit(db, "server", "auth.reset_2fa", user["username"])
-                return
     p12_password = (sys.stdin.readline().rstrip("\r\n") if not sys.stdin.isatty()
                     else getpass.getpass("PKCS#12 password: "))
     if len(p12_password) < 12:

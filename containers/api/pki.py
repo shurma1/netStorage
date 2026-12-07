@@ -4,6 +4,7 @@ import ipaddress
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import threading
 import zipfile
@@ -16,12 +17,16 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from db import connection, now
+from db import audit, connection, now
 
 PKI = Path(os.getenv("PKI_DIR", "/pki"))
 WINDOWS = Path(os.getenv("WINDOWS_DIR", "/client-windows"))
 SERVER_NAME = "netstorage-srv"
 LOCK = threading.RLock()
+
+
+class CertificateChanged(Exception):
+    pass
 
 
 def atomic(path, value, mode=0o644):
@@ -161,7 +166,7 @@ def synchronize_allowlist(db):
         atomic(allowed / f"{serial}.pem", (PKI / f"issued/{serial}.pem").read_bytes())
 
 
-def issue(user, p12_password=None):
+def issue(user, p12_password=None, *, replaces=None, actor=None, ip=""):
     with LOCK:
         ca, ca_key = ca_material()
         key = ec.generate_private_key(ec.SECP256R1())
@@ -174,19 +179,33 @@ def issue(user, p12_password=None):
         archive = client_zip(windows_files(), os.environ["SERVER_IP"], os.environ["STUNNEL_PORT"],
                              cert, key, ca, password)
         serial = f"{cert.serial_number:X}"
-        with connection() as db:
-            atomic(PKI / f"issued/{serial}.pem", pem(cert))
-            db.execute("""INSERT INTO certificates(user_id, serial, fingerprint_sha256, status, issued_at, expires_at)
-                          VALUES (?, ?, ?, 'active', ?, ?)""",
-                       (user["id"], serial, cert.fingerprint(hashes.SHA256()).hex(),
-                        now(), int(cert.not_valid_after_utc.timestamp())))
+        path = PKI / f"issued/{serial}.pem"
+        written = False
         try:
             with connection() as db:
+                previous = None
+                if replaces is not None:
+                    previous = db.execute("""UPDATE certificates SET status='revoked', revoked_at=?, kick_pending=1
+                                             WHERE id=? AND user_id=? AND status IN ('active', 'suspended')
+                                             RETURNING serial""", (now(), replaces, user["id"])).fetchone()
+                    if not previous:
+                        raise CertificateChanged
+                db.execute("""INSERT INTO certificates(user_id, serial, fingerprint_sha256, status, issued_at, expires_at)
+                              VALUES (?, ?, ?, 'active', ?, ?)""",
+                           (user["id"], serial, cert.fingerprint(hashes.SHA256()).hex(),
+                            now(), int(cert.not_valid_after_utc.timestamp())))
+                if actor is not None:
+                    if previous:
+                        audit(db, actor, "cert.revoke", previous["serial"], ip=ip)
+                    audit(db, actor, "cert.issue", serial, {"username": user["username"]}, ip)
+                atomic(path, pem(cert))
+                written = True
                 synchronize_allowlist(db)
-        except OSError:
-            with connection() as db:
-                db.execute("UPDATE certificates SET status='revoked', revoked_at=? WHERE serial=?", (now(), serial))
-            (PKI / f"allowed/{serial}.pem").unlink(missing_ok=True)
+        except (OSError, sqlite3.Error):
+            if written:
+                path.unlink(missing_ok=True)
+                with connection() as db:
+                    synchronize_allowlist(db)
             raise
         return serial, archive, password
 

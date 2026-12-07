@@ -8,20 +8,36 @@
 
 Автоустановщик рассчитан на Ubuntu 24.04 или 26.04 LTS, x86-64 и минимум 22 ГиБ свободного места для тома размером 10 ГиБ. После установки наружу публикуются HTTPS-панель и TLS-туннель. SMB работает в сети Compose.
 
-Из опубликованного релиза загрузите актуальный `autoinstall.sh` и запустите отдельно:
+Для установки из репозитория выполните на сервере следующие команды.
 
 ```bash
-curl -fsSL -o autoinstall.sh https://raw.githubusercontent.com/shurma1/netStorage/main/autoinstall.sh
-sudo bash ./autoinstall.sh
-```
-
-Из локального исходного дерева с Docker и интернетом:
-
-```bash
+git clone https://github.com/shurma1/netStorage.git
+cd netStorage
 sudo bash ./autoinstall.sh --local
 ```
 
+Для установки готовых образов используйте `autoinstall.sh` из опубликованного релиза с заполненными `RELEASE_REF` и `IMAGE_*`.
+
+```bash
+sudo bash ./autoinstall.sh
+```
+
 Автоустановщик запрашивает IP, логин, пароль для SMB и порты, выделяет ext4-том и показывает путь к ZIP администратора и пароль для `admin.p12`. Импортируйте `ca.crt` в доверенные корневые сертификаты, а `admin.p12` в личные сертификаты своего пользователя. Откройте панель и выберите сертификат администратора.
+
+## Обновление на сервере
+
+После публикации изменений в `main` откройте на сервере каталог с исходниками. Если на сервере есть только установленный проект в `/opt/netstorage`, клонируйте репозиторий в отдельный каталог, например `$HOME/netStorage`.
+
+```bash
+cd "$HOME/netStorage"
+git pull --ff-only origin main
+sudo bash ./autoinstall.sh --local --update
+sudo docker compose --project-directory /opt/netstorage ps
+```
+
+Подставьте свой путь к клону в первой строке. Режим `--update` требует завершённой установки с маркером `/opt/netstorage/.installed`. Он пересобирает образы из текущих исходников, включая React-админку, и пересоздаёт контейнеры с существующими данными. Пользователи, файлы, права доступа, порты и сертификаты сохраняются. Пока контейнеры перезапускаются, доступ к сервисам может ненадолго прерваться.
+
+Перед запуском новой версии скрипт сохраняет SQLite, настройки и конфигурацию Compose в `/opt/netstorage/backups/update-*`. Если переключение завершается ошибкой, скрипт пытается вернуть предыдущие образы, конфигурацию и базу. Результат проверки и путь к копии он выводит в терминал.
 
 ## Подключение Windows 10 x64 и Windows 11
 
@@ -37,7 +53,7 @@ ZIP включает официальный x64 EXE stunnel и исходный 
 
 | Задача | Команда |
 | --- | --- |
-| Обновить опубликованные образы | `sudo bash ./autoinstall.sh --update` |
+| Обновить из опубликованного релиза | `sudo bash ./autoinstall.sh --update` из файла релиза |
 | Пересобрать и обновить образы из исходников | `sudo bash ./autoinstall.sh --local --update` |
 | Перевыпустить серверный сертификат при смене IP | `sudo bash ./autoinstall.sh --certs-only` |
 | Остановить приложение и размонтировать том | `sudo bash ./autoinstall.sh --uninstall` |
@@ -63,8 +79,9 @@ unset p12_password
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py'
-bash -n autoinstall.sh install/volume.sh
-node --check containers/web/static/app.js
+bash -n autoinstall.sh
+bash -n install/volume.sh
+(cd containers/web/v2/netStorageAdmin && pnpm install --frozen-lockfile && pnpm lint && pnpm build)
 ```
 
 `tests/smoke.py` рассчитан на отдельную чистую установку с доступом по loopback, портами панели 18443 и TLS 18445 и установленным `smbclient`. Передайте путь к ZIP администратора параметром `--bundle`, логин параметром `--login`, пароль SMB администратора через stdin. Тест создаёт рабочие учётные записи, папки и гранты через штатные интерфейсы.

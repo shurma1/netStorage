@@ -2,13 +2,14 @@ import errno
 import os
 import stat
 from contextlib import contextmanager
+from functools import cache
 
 from samba import NTSTATUSError, credentials, ntstatus
 from samba.dcerpc import security, xattr
 from samba.ndr import ndr_unpack
 from samba.samba3 import libsmb_samba_internal, param
 
-from policy import Problem, name, path
+from policy import Problem, folder_access, name, path
 
 ROOT = "/data/storage"
 DIR = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -88,13 +89,13 @@ def set_acl(conn, location, descriptors, *, owner=None):
     conn.set_acl(target, current, flags)
 
 
-def stored_descriptor(fd, conn, location):
+def stored_descriptor(fd, location, connect):
     try:
         blob = os.getxattr(fd, "security.NTACL")
     except OSError as error:
         if error.errno not in (errno.ENODATA, errno.ENOTSUP):
             raise
-        return read_acl(conn, location)
+        return read_acl(connect(), location)
     record = ndr_unpack(xattr.NTACL, blob)
     return record.info if record.version == 1 else record.info.sd
 
@@ -114,12 +115,16 @@ def children(fd):
 def snapshot(conn):
     entries = {}
     pending = [()]
+
+    def connect():
+        return conn
+
     while pending:
         location = pending.pop()
         try:
             with opened(location) as fd:
                 directory = stat.S_ISDIR(os.fstat(fd).st_mode)
-                entries[location] = directory, descriptor_aces(stored_descriptor(fd, conn, location))
+                entries[location] = directory, descriptor_aces(stored_descriptor(fd, location, connect))
                 if directory:
                     pending.extend(location + (child,) for child, _ in children(fd))
         except Problem as error:
@@ -133,46 +138,50 @@ def snapshot(conn):
     return entries
 
 
-def tree(location):
+def tree(location, *, include_access=False):
     result = []
+    connect = cache(smb_connect)
     with opened(location, DIR) as fd:
         for child, st in children(fd):
             directory = stat.S_ISDIR(st.st_mode)
-            has_children = False
+            entry = {"name": child, "type": "folder" if directory else "file",
+                     "size": st.st_size, "mtime": st.st_mtime, "has_children": False}
             if directory:
                 try:
                     sub = os.open(child, DIR, dir_fd=fd)
                 except (FileNotFoundError, NotADirectoryError):
                     continue
                 try:
-                    has_children = next(children(sub), None) is not None
+                    entry["has_children"] = next(children(sub), None) is not None
+                    if include_access:
+                        try:
+                            descriptor = stored_descriptor(sub, location + (child,), connect)
+                        except NTSTATUSError as error:
+                            if error.args[0] in (ntstatus.NT_STATUS_OBJECT_NAME_NOT_FOUND,
+                                                 ntstatus.NT_STATUS_OBJECT_PATH_NOT_FOUND):
+                                continue
+                            raise
+                        entry["access"] = folder_access(descriptor_aces(descriptor))
                 finally:
                     os.close(sub)
-            result.append({"name": child, "type": "folder" if directory else "file",
-                           "size": st.st_size, "mtime": st.st_mtime, "has_children": has_children})
+            result.append(entry)
     return sorted(result, key=lambda entry: (entry["type"] != "folder", entry["name"].casefold()))
 
 
-def check_zone(location, accounts):
-    if not location or (len(location) == 1 and location[0].casefold() in accounts):
-        raise Problem(403, "The share root and active home folders are managed by NetStorage")
-
-
-def mutation(operation, body, records, conn):
+def mutation(operation, body, conn):
     if operation == "mkdir":
         parent = path(body["parent"])
         target = parent + (name(body["name"]),)
         with opened(parent, DIR):
-            check_zone(target, records)
             conn.mkdir(smb_path(target))
         return {"path": "/".join(target)}
     source = path(body["path"])
-    check_zone(source, records)
+    if not source:
+        raise Problem(403, "The share root is managed by NetStorage")
     with opened(source) as fd:
         directory = stat.S_ISDIR(os.fstat(fd).st_mode)
         if operation == "rename":
             target = source[:-1] + (name(body["name"]),)
-            check_zone(target, records)
             conn.rename(smb_path(source), smb_path(target))
             return {"path": "/".join(target)}
         if directory:
