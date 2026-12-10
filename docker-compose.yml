@@ -62,13 +62,19 @@ services:
     build:
       context: .
       dockerfile: containers/web/Dockerfile
+    networks: [netstorage-internal, xui]
     depends_on:
       api: {condition: service_healthy}
+      3xui: {condition: service_started}
     environment:
       WEB_RPC_SECRET: ${WEB_RPC_SECRET:?Set WEB_RPC_SECRET}
       NGINX_ENVSUBST_FILTER: "^WEB_RPC_SECRET$"
     ports:
       - "${BIND_IP:-0.0.0.0}:${ADMIN_PANEL_PORT:-8443}:443/tcp"
+      - target: 2053
+        published: "${XUI_PANEL_PORT:-2053}"
+        host_ip: ${XUI_BIND_IP:-${BIND_IP:-0.0.0.0}}
+        protocol: tcp
     volumes:
       - type: bind
         source: ${SERVER_CERT_FILE:-${STATE_DIR:-.}/pki/server/server.crt}
@@ -96,8 +102,6 @@ services:
     environment:
       XUI_ENABLE_FAIL2BAN: "true"
     tty: true
-    ports:
-      - "127.0.0.1:${XUI_PANEL_PORT:-2053}:2053/tcp"
     volumes:
       - xui-db:/etc/x-ui
       - xui-certs:/root/cert

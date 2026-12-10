@@ -88,8 +88,7 @@ def denied(result):
     assert result.returncode != 0 or "NT_STATUS_" in output, output
 
 
-def run(args, password, temporary):
-    base = f"https://{args.host}:{args.web}"
+def check_mtls(args, base):
     try:
         Client(base, tls_context(args, certificate=False)).request("/", raw=True, status=400)
     except urllib.error.URLError as error:
@@ -98,9 +97,17 @@ def run(args, password, temporary):
         wrong_certificate = tls_context(args, certificate=False)
         wrong_certificate.load_cert_chain(args.other_client_cert, args.other_client_key)
         Client(base, wrong_certificate).request("/", raw=True, status=403)
-    admin = Client(base, tls_context(args))
+
+
+def run(args, password, temporary):
+    admin = Client(f"https://{args.host}:{args.web}", tls_context(args))
+    xui = Client(f"https://{args.host}:{args.xui}", tls_context(args))
+    for client in (admin, xui):
+        check_mtls(args, client.base)
+        client.request("/internal/cert-check", status=404, raw=True)
     admin.request("/", raw=True)
-    admin.request("/internal/cert-check", status=404, raw=True)
+    assert b"/assets/login-" in xui.request("/", raw=True)
+    Client(f"http://{args.host}:{args.xui}", tls_context(args, certificate=False)).request("/", status=400, raw=True)
     identity = admin.api("/auth/me")
     assert set(identity) == {"id", "username", "csrf"} and identity["username"] == args.login
     assert any(user["id"] == identity["id"] for user in admin.api("/users")["items"])
@@ -110,7 +117,7 @@ def run(args, password, temporary):
     admin.csrf = "invalid"
     assert admin.api("/settings/network", "PATCH", {"allowed_ips": []}, status=403)["detail"] == "Invalid CSRF token"
     admin.csrf = identity["csrf"]
-    print("HTTPS mTLS, certificate-only access and CSRF validation passed")
+    print("NetStorage and 3x-ui mTLS and NetStorage CSRF validation passed")
 
     path = "/settings/network"
     network = admin.api(path)
@@ -268,6 +275,7 @@ if __name__ == "__main__":
     parser.add_argument("--smb-client-ip")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--web", type=int, default=18443)
+    parser.add_argument("--xui", type=int, default=2053)
     parser.add_argument("--login", default="nsadmin")
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="netstorage-smoke-") as directory:
