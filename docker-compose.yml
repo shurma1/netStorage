@@ -103,8 +103,8 @@ services:
       XUI_ENABLE_FAIL2BAN: "true"
     tty: true
     ports:
-      - target: 10443
-        published: "10443"
+      - target: 443
+        published: "443"
         host_ip: ${BIND_IP:-0.0.0.0}
         protocol: tcp
     volumes:

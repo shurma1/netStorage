@@ -253,7 +253,6 @@ ask_port() {
     read -r -p "$label [$default]: " value
     value=${value:-$default}
     [[ $value =~ ^[1-9][0-9]{0,4}$ ]] && ((value >= 1024 && value <= 65535 && value != 445)) || fail 'Invalid TCP port.'
-    [[ $value != 10443 ]] || fail 'TCP port 10443 is reserved for VLESS.'
     [[ -z $(ss -lntH "sport = :$value") ]] || fail "TCP port $value is already in use."
     printf -v "$variable" '%s' "$value"
 }

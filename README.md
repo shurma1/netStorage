@@ -89,11 +89,13 @@ Compose по умолчанию использует 3x-ui `v2.9.4` с Xray `26.
 
 По умолчанию HTTPS-панель 3x-ui публикуется на `BIND_IP`. Параметры `XUI_BIND_IP` и `XUI_PANEL_PORT` в `.env` позволяют задать отдельный адрес и порт. Чтобы применить их, выполните `docker compose up -d --no-build web` с конфигурацией действующей установки.
 
-Данные 3x-ui сохраняются в именованных томах Compose. TCP 2053 предназначен для панели, TCP 10443 — для VLESS, а TCP 445 — для Samba. [Инструкция 3x-ui](https://github.com/MHSanaei/3x-ui/wiki/Installation)
+Данные 3x-ui сохраняются в именованных томах Compose. TCP 2053 предназначен для панели, TCP 443 — для VLESS, а TCP 445 — для Samba. [Инструкция 3x-ui](https://github.com/MHSanaei/3x-ui/wiki/Installation)
 
-### VLESS на TCP 10443
+### VLESS на TCP 443
 
-Compose публикует порт 10443 контейнера 3x-ui на `BIND_IP`. После обновления откройте действующий VLESS inbound в 3x-ui или создайте его на порту 10443 и добавьте клиента с UUID.
+Compose публикует TCP 443 напрямую в контейнер 3x-ui на `BIND_IP`. Для VLESS задайте в 3x-ui `Listen IP = 0.0.0.0` и `Port = 443`. В клиенте используйте внешний IP сервера и порт 443. При переходе с порта 10443 измените порт в существующем входе и заново импортируйте клиентскую ссылку.
+
+Для VLESS + REALITY на Xray 26.4.25 проверены `Target = www.apple.com:443` и `Server Names = www.apple.com`. В SNI клиента укажите `www.apple.com`. У `www.microsoft.com` встречается TLS-запись сертификата размером 8273 байта, из-за которой эта версия REALITY может оборвать рукопожатие. [Разбор ошибки Xray](https://github.com/XTLS/Xray-core/issues/6356)
 
 Выберите транспорт TCP (Raw), установите `Security: none` и сгенерируйте ключи в разделе **VLESS Encryption**. Панель сохранит пару `decryption` и `encryption` и включит клиентское значение в ссылку подключения. Для этого режима сертификат и SNI не нужны. Импортируйте ссылку в клиент с поддержкой VLESS Encryption. [Настройка VLESS в Xray](https://xtls.github.io/en/config/inbounds/vless.html)
 
