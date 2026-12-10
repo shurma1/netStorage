@@ -1,14 +1,14 @@
 # NetStorage Admin
 
-Панель NetStorage на React и TypeScript. Боковое меню ведёт на `/users`, `/files` и `/status`, а `/` открывает «Пользователи». Типизированный API-клиент `/api/v1` подключён к TanStack Query.
+Панель NetStorage на React и TypeScript. Боковое меню ведёт на `/users`, `/files`, `/status` и `/settings`, а `/` открывает «Пользователи». Типизированный API-клиент `/api/v1` подключён к TanStack Query.
 
 ## Локальный запуск
 
-Распакуйте `ca.crt` и `client.pem` из ZIP администратора в закрытый каталог вне проекта. В `.env.local` укажите путь к каталогу. Опционально укажите другой адрес NetStorage.
+Поместите CA сервера (`ca.crt`) и PEM с клиентским сертификатом и ключом администратора (`client.pem`) в закрытый каталог вне проекта. В `.env.local` укажите путь к каталогу. Опционально укажите другой адрес NetStorage.
 
 ```dotenv
 NETSTORAGE_CERT_DIR="/absolute/path/to/netstorage-certificates"
-NETSTORAGE_API_ORIGIN="https://45.130.43.27:8443"
+NETSTORAGE_API_ORIGIN="https://192.0.2.10:8443"
 ```
 
 ```bash
@@ -42,7 +42,7 @@ function useUsers() {
 }
 ```
 
-Клиент сам получает CSRF-токен из `/auth/me` перед первым изменением. `ApiError` содержит HTTP-статус и, при ошибке валидации, имена полей. `issueCertificate` возвращает `blob`, `filename` и `pkcs12Password`. Если операция вернула `job_id`, используйте `netStorageQueries.job(job_id)` для обновления статуса до `done` или `failed`.
+Клиент сам получает CSRF-токен из `/auth/me` перед первым изменением. `ApiError` содержит HTTP-статус и, при ошибке валидации, имена полей. Если операция вернула `job_id`, используйте `netStorageQueries.job(job_id)` для обновления статуса до `done` или `failed`.
 
 Дерево запрашивает `/fs/tree?include_access=true` один раз для каждого раскрываемого уровня. Тот же массив прав используется в меню папки. При подключении к старой версии API дерево работает без бейджей до обновления API и Samba.
 
