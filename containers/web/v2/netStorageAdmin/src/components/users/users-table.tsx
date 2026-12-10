@@ -3,11 +3,11 @@ import type { User } from '@/api/types'
 import { userDetailsPath } from '@/app/user-paths'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { certificateStatusLabel, roleLabels } from '@/components/users/user-labels'
+import { roleLabels } from '@/components/users/user-labels'
 import { UserStatus } from '@/components/users/user-status'
 import { UsersTableSkeleton } from '@/components/users/users-table-skeleton'
 
-const columns = ['Логин', 'Роль', 'Статус', 'Сертификат']
+const columns = ['Логин', 'Роль', 'Статус']
 
 type UsersTableProps = {
   users: User[]
@@ -30,9 +30,6 @@ function UserRow({ user }: { user: User }) {
       </TableCell>
       <TableCell className="px-3 sm:px-4">{roleLabels[user.role]}</TableCell>
       <TableCell className="px-3 sm:px-4"><UserStatus active={user.is_active === 1} /></TableCell>
-      <TableCell className="px-3 text-muted-foreground sm:px-4">
-        {certificateStatusLabel(user.certificate_status)}
-      </TableCell>
     </TableRow>
   )
 }

@@ -13,4 +13,3 @@ tests
 .github
 **/__pycache__
 **/*.pyc
-client-windows/binstaging

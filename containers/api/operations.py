@@ -1,7 +1,6 @@
 import json
 import logging
 import os
-import socket
 import threading
 import time
 import uuid
@@ -9,7 +8,6 @@ import uuid
 import httpx
 from fastapi import HTTPException
 
-import pki
 from db import audit, cache_grants, connection, now
 
 LOG = logging.getLogger("netstorage")
@@ -84,23 +82,6 @@ def finish(job, state):
             queue(db, "reconcile", [], "system", "")
 
 
-def sync_certificates():
-    with LOCK, pki.LOCK, connection() as db:
-        expired = pki.expire(db)
-        if expired:
-            audit(db, "system", "cert.expired", details={"count": expired})
-        pki.synchronize_allowlist(db)
-        pending = list(db.execute("""SELECT c.id, u.username FROM certificates c JOIN users u ON u.id=c.user_id
-                                     WHERE c.kick_pending=1"""))
-    for entry in pending:
-        try:
-            rpc("/kick", {"username": entry["username"]}, timeout=5)
-        except HTTPException:
-            continue
-        with connection() as db:
-            db.execute("UPDATE certificates SET kick_pending=0 WHERE id=?", (entry["id"],))
-
-
 def schedule_reconcile():
     with connection() as db:
         latest = db.execute("SELECT MAX(created_at) FROM jobs WHERE type='reconcile'").fetchone()[0]
@@ -108,14 +89,10 @@ def schedule_reconcile():
             queue(db, "reconcile", [], "system", "")
 
 
-def ping(service, host, port, path=None):
+def ping(service, host, port, path):
     ready = False
     try:
-        if path:
-            ready = httpx.get(f"http://{host}:{port}{path}", timeout=2).is_success
-        else:
-            with socket.create_connection((host, port), timeout=2):
-                ready = True
+        ready = httpx.get(f"http://{host}:{port}{path}", timeout=2).is_success
     except (OSError, httpx.RequestError):
         pass
     if ready:

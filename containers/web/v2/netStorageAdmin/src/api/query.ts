@@ -7,17 +7,16 @@ import type { AuditFilters, Job, JobParams, PermissionsDraft, User, UserFilters,
 export const netStorageKeys = {
   identity: ['netstorage', 'identity'],
   users: ['netstorage', 'users'],
-  certificates: ['netstorage', 'certificates'],
+  network: ['netstorage', 'network'],
   files: ['netstorage', 'files'],
   jobs: ['netstorage', 'jobs'],
   system: ['netstorage', 'system'],
   audit: ['netstorage', 'audit'],
 } as const
 
-const { identity, users, certificates, files, jobs, system, audit } = netStorageKeys
+const { identity, users, network, files, jobs, system, audit } = netStorageKeys
 const trees = [...files, 'tree'] as const
 const accountChanges = [users, files, system, audit]
-const certificateChanges = [users, certificates, system, audit]
 const filesystemChanges = [files, system, audit]
 const queuedChanges = [system, audit]
 const userLoginRegex = new RegExp(`^${userLoginPattern}$`)
@@ -45,28 +44,6 @@ async function findUser(username: string, signal: AbortSignal) {
   }
 }
 
-export class CertificateIssueAfterRevocationError extends Error {
-  constructor(cause: unknown) {
-    super('Certificate issuance failed after revocation', { cause })
-  }
-}
-
-async function reissueCertificate({ userId, certificateId, role }: { userId: number; certificateId: number; role: User['role'] }) {
-  try {
-    return await netStorageApi.reissueCertificate(userId, certificateId)
-  } catch (error) {
-    // Older servers only support revocation and issuance as separate requests.
-    if (role === 'admin' || !(error instanceof ApiError && error.status === 404 && error.message === 'Not Found')) throw error
-  }
-
-  await netStorageApi.revokeCertificate(certificateId)
-  try {
-    return await netStorageApi.issueCertificate(userId)
-  } catch (error) {
-    throw new CertificateIssueAfterRevocationError(error)
-  }
-}
-
 export const netStorageQueries = {
   identity: () => queryOptions({
     queryKey: identity,
@@ -91,9 +68,9 @@ export const netStorageQueries = {
     queryKey: [...users, 'details', username],
     queryFn: ({ signal }) => findUser(username, signal),
   }),
-  certificates: (userId: number) => queryOptions({
-    queryKey: [...certificates, userId],
-    queryFn: ({ signal }) => netStorageApi.listCertificates(userId, signal),
+  networkSettings: () => queryOptions({
+    queryKey: network,
+    queryFn: ({ signal }) => netStorageApi.getNetworkSettings(signal),
   }),
   tree: (path = '') => queryOptions({
     queryKey: [...trees, path],
@@ -138,7 +115,7 @@ export const netStorageMutations = {
   updateUser: (client: QueryClient) => mutationOptions({
     mutationFn: ({ id, body }: { id: number; body: UserPatch }) => netStorageApi.updateUser(id, body),
     onSuccess: (_updated, { body }) => {
-      const refresh = invalidate(client, [...accountChanges, certificates, identity])
+      const refresh = invalidate(client, [...accountChanges, identity])
       if (!body.username) return refresh
 
       // The detail page follows a renamed user before the old URL is refreshed.
@@ -149,20 +126,15 @@ export const netStorageMutations = {
     mutationFn: netStorageApi.deleteUser,
     onSuccess: () => {
       // Let the detail page navigate away while the deleted record is revalidated.
-      void invalidate(client, [...accountChanges, certificates])
+      void invalidate(client, accountChanges)
     },
   }),
-  issueCertificate: (client: QueryClient) => mutationOptions({
-    mutationFn: netStorageApi.issueCertificate,
-    onSettled: () => invalidate(client, certificateChanges),
-  }),
-  reissueCertificate: (client: QueryClient) => mutationOptions({
-    mutationFn: reissueCertificate,
-    onSettled: () => invalidate(client, certificateChanges),
-  }),
-  revokeCertificate: (client: QueryClient) => mutationOptions({
-    mutationFn: netStorageApi.revokeCertificate,
-    onSuccess: () => invalidate(client, certificateChanges),
+  updateSmbAllowlist: (client: QueryClient) => mutationOptions({
+    mutationFn: netStorageApi.updateSmbAllowlist,
+    onSuccess: settings => {
+      client.setQueryData(network, settings)
+      void invalidate(client, [audit])
+    },
   }),
   applyPermissions: (client: QueryClient) => mutationOptions({
     mutationFn: ({ draft, recursive }: { draft: PermissionsDraft; recursive: boolean }) =>

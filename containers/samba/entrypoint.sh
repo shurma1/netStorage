@@ -13,6 +13,7 @@ id netstorage-svc >/dev/null 2>&1 || useradd -M -s /usr/sbin/nologin -U netstora
 /usr/bin/python3 /agent/accounts.py
 printf '%s\n%s\n' "$SVC_SMB_PASSWORD" "$SVC_SMB_PASSWORD" | smbpasswd -s -a netstorage-svc >/dev/null
 testparm -s >/dev/null
+/usr/bin/python3 /agent/smb_access.py
 smbd --foreground --no-process-group &
 smb=$!
 /usr/bin/python3 /agent/agent.py &

@@ -10,6 +10,5 @@ __pycache__/
 *.p12
 *.zip
 *.img
-client-windows/binstaging/
 
 /PLAN.md

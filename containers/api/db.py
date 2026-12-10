@@ -20,19 +20,10 @@ CREATE TABLE IF NOT EXISTS users (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS certificates (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    serial TEXT NOT NULL UNIQUE,
-    fingerprint_sha256 TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('active', 'revoked', 'expired', 'suspended')),
-    issued_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    revoked_at INTEGER,
-    kick_pending INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS admin_certificate (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    fingerprint_sha256 TEXT NOT NULL UNIQUE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_certificate ON certificates(user_id)
-    WHERE status IN ('active', 'suspended');
 CREATE TABLE IF NOT EXISTS grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -102,6 +93,11 @@ def initialize():
             if column in columns:
                 db.execute(f"ALTER TABLE users DROP COLUMN {column}")
         db.execute("DROP TABLE IF EXISTS recovery_codes")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='certificates'").fetchone():
+            db.execute("""INSERT OR IGNORE INTO admin_certificate(user_id, fingerprint_sha256)
+                          SELECT u.id, c.fingerprint_sha256 FROM certificates c JOIN users u ON u.id=c.user_id
+                          WHERE u.role='admin' AND u.is_active=1 AND u.provisioned=1 AND u.deleted_at IS NULL
+                          AND c.status='active' AND c.expires_at>?""", (now(),))
 
 
 def audit(db, actor, action, target="", details=None, ip=""):

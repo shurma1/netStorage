@@ -1,12 +1,10 @@
 export type AdminIdentity = { id: number; username: string; csrf: string }
-export type CertificateStatus = 'active' | 'revoked' | 'expired' | 'suspended'
 
 export type UserFilters = {
   search?: string
   q?: string
   page?: number
   active?: boolean
-  certificate?: CertificateStatus | 'none'
 }
 
 export type NewUser = { username: string; password: string }
@@ -21,25 +19,11 @@ export type User = CreatedUser & {
   is_active: 0 | 1
   created_at: number
   updated_at: number
-  certificate_id: number | null
-  certificate_status: CertificateStatus | null
-  certificate_expires_at: number | null
 }
 
 export type UsersPage = { items: User[]; page: number; has_more: boolean }
 
-export type Certificate = {
-  id: number
-  serial: string
-  fingerprint_sha256: string
-  status: CertificateStatus
-  issued_at: number
-  expires_at: number
-  revoked_at: number | null
-}
-
-export type CertificateArchive = { blob: Blob; filename: string; pkcs12Password: string | null }
-export type Revoked = { revoked: true }
+export type NetworkSettings = { client_ip: string; admin_ip: string; allowed_ips: string[] }
 
 export type AccessLevel = 'ro' | 'rw'
 export type FolderAccessLevel = AccessLevel | 'none'
@@ -100,12 +84,10 @@ export type SmbSession = {
   [key: string]: unknown
 }
 export type SystemStatus = {
-  services: Record<'api' | 'samba' | 'stunnel' | 'web', ServiceStatus>
+  services: Record<'api' | 'samba' | 'web', ServiceStatus>
   cpu_percent?: number | null
   disks: { system: DiskUsage; storage: DiskUsage | null }
   sessions: SmbSession[]
-  pki: { ca: number; server: number }
-  expiring: { username: string; serial: string; expires_at: number }[]
   jobs: Job[]
 }
 

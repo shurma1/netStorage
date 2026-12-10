@@ -15,9 +15,17 @@ x-health: &health
 services:
   samba:
     <<: *service
-    image: ${IMAGE_SAMBA:?Set IMAGE_SAMBA}
+    image: ${IMAGE_SAMBA:-netstorage-local/samba:local}
+    build:
+      context: .
+      dockerfile: containers/samba/Dockerfile
     hostname: netstorage
-    cap_add: [SYS_ADMIN]
+    cap_add: [SYS_ADMIN, NET_ADMIN]
+    ports:
+      - target: 445
+        published: "445"
+        host_ip: ${SMB_BIND_IP:-${BIND_IP:-0.0.0.0}}
+        protocol: tcp
     environment:
       VOLUME_ID: ${VOLUME_ID:?Set VOLUME_ID}
       SVC_SMB_PASSWORD: ${SVC_SMB_PASSWORD:?Set SVC_SMB_PASSWORD}
@@ -35,34 +43,25 @@ services:
       test: ["CMD", "python3", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:9001/health', timeout=2).close()"]
   api:
     <<: *service
-    image: ${IMAGE_API:?Set IMAGE_API}
+    image: ${IMAGE_API:-netstorage-local/api:local}
+    build:
+      context: .
+      dockerfile: containers/api/Dockerfile
     environment:
       INTERNAL_RPC_SECRET: ${INTERNAL_RPC_SECRET:?Set INTERNAL_RPC_SECRET}
       WEB_RPC_SECRET: ${WEB_RPC_SECRET:?Set WEB_RPC_SECRET}
       SERVER_IP: ${SERVER_IP:?Set SERVER_IP}
-      STUNNEL_PORT: ${STUNNEL_PORT:-8445}
     volumes:
       - ${STATE_DIR:-.}/db:/app/data
-      - ${STATE_DIR:-.}/pki:/pki
     healthcheck:
       <<: *health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
-  stunnel:
-    <<: *service
-    image: ${IMAGE_STUNNEL:?Set IMAGE_STUNNEL}
-    depends_on:
-      samba: {condition: service_healthy}
-    ports:
-      - "${BIND_IP:-0.0.0.0}:${STUNNEL_PORT:-8445}:8445/tcp"
-    volumes:
-      - ${STATE_DIR:-.}/pki/server:/pki/server:ro
-      - ${STATE_DIR:-.}/pki/allowed:/pki/allowed:ro
-    healthcheck:
-      <<: *health
-      test: ["CMD-SHELL", "test -s /run/stunnel.pid && kill -0 \"$$(cat /run/stunnel.pid)\" && bash -c 'true </dev/tcp/127.0.0.1/8445'"]
   web:
     <<: *service
-    image: ${IMAGE_WEB:?Set IMAGE_WEB}
+    image: ${IMAGE_WEB:-netstorage-local/web:local}
+    build:
+      context: .
+      dockerfile: containers/web/Dockerfile
     depends_on:
       api: {condition: service_healthy}
     environment:
@@ -71,11 +70,46 @@ services:
     ports:
       - "${BIND_IP:-0.0.0.0}:${ADMIN_PANEL_PORT:-8443}:443/tcp"
     volumes:
-      - ${STATE_DIR:-.}/pki/server:/pki/server:ro
-      - ${STATE_DIR:-.}/pki/ca/ca.crt:/pki/ca/ca.crt:ro
+      - type: bind
+        source: ${SERVER_CERT_FILE:-${STATE_DIR:-.}/pki/server/server.crt}
+        target: /pki/server/server.crt
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SERVER_KEY_FILE:-${STATE_DIR:-.}/pki/server/server.pem}
+        target: /pki/server/server.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ADMIN_CA_FILE:-${STATE_DIR:-.}/pki/ca/ca.crt}
+        target: /pki/ca/ca.crt
+        read_only: true
+        bind: {create_host_path: false}
     healthcheck:
       <<: *health
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8081/health"]
+  3xui:
+    <<: *service
+    image: ${IMAGE_3XUI:-ghcr.io/mhsanaei/3x-ui:v3.12.0@sha256:5c7afa4188dcc2220b3f8a19993b0a8c8f9ff1804803259d3dad2595bc7c9ed5}
+    networks: [xui]
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      XUI_ENABLE_FAIL2BAN: "true"
+    tty: true
+    ports:
+      - "127.0.0.1:${XUI_PANEL_PORT:-2053}:2053/tcp"
+    volumes:
+      - xui-db:/etc/x-ui
+      - xui-certs:/root/cert
+      - xui-acme:/root/.acme.sh
+
 networks:
   netstorage-internal:
     driver: bridge
+    enable_ipv6: ${NETSTORAGE_ENABLE_IPV6:-false}
+  xui:
+    driver: bridge
+volumes:
+  xui-db:
+  xui-certs:
+  xui-acme:

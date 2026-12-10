@@ -13,6 +13,7 @@ from samba import NTSTATUSError, ntstatus
 import accounts
 import files
 import policy
+import smb_access
 
 STARTED = time.monotonic()
 TOKEN = os.environ["INTERNAL_RPC_SECRET"]
@@ -210,6 +211,10 @@ def dispatch(route, body):
         return {"status": "ok", "uptime": int(time.monotonic() - STARTED)}
     if route == "/status":
         return {"sessions": sessions(), "disk": usage(files.ROOT), "uptime": int(time.monotonic() - STARTED)}
+    if route == "/smb-access":
+        return {"allowed_ips": smb_access.get()}
+    if route == "/smb-access/apply":
+        return {"allowed_ips": smb_access.apply(body["allowed_ips"])}
     if route == "/tree":
         return files.tree(policy.path(body["path"]), include_access=body.get("include_access", False))
     if route == "/permissions":
@@ -226,9 +231,6 @@ def dispatch(route, body):
     if route == "/run-job":
         return launch(body)
     with LOCK:
-        if route == "/kick":
-            kick(policy.username(body["username"]))
-            return {}
         if route == "/update":
             return update(body, accounts.load())
         if route in ("/create", "/delete"):

@@ -1,7 +1,7 @@
 import type {
-  AdminIdentity, AuditEntry, AuditFilters, Certificate, CertificateArchive, CreateDirectory, CreatedUser,
-  Deleted, FileEntry, FilePath, Grants, Job, JobParams, NewUser, Permissions, PermissionsDraft, QueuedJob,
-  RenameEntry, Revoked, SystemStatus, UpdatedUser, User, UserFilters, UserPatch, UsersPage,
+  AdminIdentity, AuditEntry, AuditFilters, CreateDirectory, CreatedUser,
+  Deleted, FileEntry, FilePath, Grants, Job, JobParams, NetworkSettings, NewUser, Permissions, PermissionsDraft, QueuedJob,
+  RenameEntry, SystemStatus, UpdatedUser, User, UserFilters, UserPatch, UsersPage,
 } from './types.ts'
 
 type Method = 'POST' | 'PATCH' | 'DELETE'
@@ -94,18 +94,6 @@ function writeJson<T>(path: string, method: Method, body?: unknown) {
   return write(path, method, body).then(readJson<T>)
 }
 
-async function certificateArchive(path: string, userId: number): Promise<CertificateArchive> {
-  const response = await write(path, 'POST')
-  if (!response.headers.get('Content-Type')?.includes('application/zip')) {
-    throw new ApiError('NetStorage API returned a response other than ZIP', response.status)
-  }
-  return {
-    blob: await response.blob(),
-    filename: response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] ?? `netstorage-${userId}.zip`,
-    pkcs12Password: response.headers.get('X-PKCS12-Password'),
-  }
-}
-
 export const netStorageApi = {
   getIdentity,
   listUsers: (params: UserFilters = {}, signal?: AbortSignal) => get<UsersPage>('/users', withReadTimeout(signal), params),
@@ -114,12 +102,9 @@ export const netStorageApi = {
   createUser: (body: NewUser) => writeJson<CreatedUser>('/users', 'POST', body),
   updateUser: (id: number, body: UserPatch) => writeJson<UpdatedUser>(`/users/${id}`, 'PATCH', body),
   deleteUser: (id: number) => writeJson<Deleted>(`/users/${id}`, 'DELETE'),
-  listCertificates: (userId: number, signal?: AbortSignal) =>
-    get<Certificate[]>(`/users/${userId}/certificates`, signal),
-  issueCertificate: (userId: number) => certificateArchive(`/users/${userId}/certificates/issue`, userId),
-  reissueCertificate: (userId: number, certificateId: number) =>
-    certificateArchive(`/users/${userId}/certificates/${certificateId}/reissue`, userId),
-  revokeCertificate: (id: number) => writeJson<Revoked>(`/certificates/${id}/revoke`, 'POST'),
+  getNetworkSettings: (signal?: AbortSignal) => get<NetworkSettings>('/settings/network', withReadTimeout(signal)),
+  updateSmbAllowlist: (allowed_ips: string[]) =>
+    writeJson<NetworkSettings>('/settings/network', 'PATCH', { allowed_ips }),
   getTree: (path = '', signal?: AbortSignal) => get<FileEntry[]>('/fs/tree', withReadTimeout(signal), { path, include_access: true }),
   getPermissions: (path = '', signal?: AbortSignal) => get<Permissions>('/fs/permissions', withReadTimeout(signal), { path }),
   getGrants: (userId: number, signal?: AbortSignal) => get<Grants>('/fs/grants', withReadTimeout(signal), { user: userId }),

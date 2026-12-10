@@ -5,6 +5,7 @@ import os
 import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
+from ipaddress import ip_address
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -13,11 +14,10 @@ from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 import auth
-import pki
 from cpu import CpuUsage
 from db import audit, cache_grants, connection, initialize, now, reserve
 from operations import (LOCK, STARTED, check_jobs, ping, queue, reconcile_later, rpc,
-                        schedule_reconcile, sync_certificates)
+                        schedule_reconcile)
 
 LOG = logging.getLogger("netstorage")
 CPU = CpuUsage()
@@ -34,9 +34,10 @@ async def periodic(action, delay):
 
 @asynccontextmanager
 async def lifespan(app):
+    ip_address(os.environ["SERVER_IP"])
     initialize()
     tasks = [asyncio.create_task(periodic(action, delay)) for action, delay in
-             ((CPU.sample, 1), (check_jobs, 1), (sync_certificates, 10), (schedule_reconcile, 300))]
+             ((CPU.sample, 1), (check_jobs, 1), (schedule_reconcile, 300))]
     yield
     for task in tasks:
         task.cancel()
@@ -61,9 +62,8 @@ def password_chars(value):
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,30}$")]
 Password = Annotated[str, StringConstraints(min_length=15, max_length=128), AfterValidator(password_chars)]
 
-USER_DETAILS = """SELECT u.id, u.username, u.uid, u.role, u.is_active, u.created_at, u.updated_at,
-                         c.id AS certificate_id, c.status AS certificate_status, c.expires_at AS certificate_expires_at
-                  FROM users u LEFT JOIN certificates c ON c.id=(SELECT MAX(id) FROM certificates WHERE user_id=u.id)"""
+USER_DETAILS = """SELECT u.id, u.username, u.uid, u.role, u.is_active, u.created_at, u.updated_at
+                  FROM users u"""
 
 
 class NewUser(BaseModel):
@@ -147,20 +147,13 @@ def provision(login, password, role):
 
 @app.get(API + "/users")
 def users(actor: Admin, search: str = Query("", max_length=80), q: str = Query("", max_length=80),
-          page: int = Query(1, ge=1, le=10000), active: bool | None = None,
-          certificate: Literal["active", "revoked", "expired", "suspended", "none"] | None = None):
+          page: int = Query(1, ge=1, le=10000), active: bool | None = None):
     filters = ["u.deleted_at IS NULL", "u.provisioned=1", "instr(u.username, lower(?)) > 0 OR ? = ''"]
     value = search or q
     values = [value, value]
     if active is not None:
         filters.append("u.is_active=?")
         values.append(active)
-    if certificate is not None:
-        if certificate == "none":
-            filters.append("c.id IS NULL")
-        else:
-            filters.append("c.status=?")
-            values.append(certificate)
     where = " AND ".join(f"({condition})" for condition in filters)
     with connection() as db:
         result = db.execute(f"{USER_DETAILS} WHERE {where} ORDER BY u.username LIMIT 51 OFFSET ?",
@@ -191,7 +184,7 @@ def create(body: NewUser, request: Request, actor: Admin):
 
 @app.patch(API + "/users/{identifier}")
 def update(identifier: int, body: UpdateUser, request: Request, actor: Admin):
-    with LOCK, pki.LOCK:
+    with LOCK:
         with connection() as db:
             user = active_user(db, identifier)
             if user["role"] == "admin":
@@ -207,98 +200,26 @@ def update(identifier: int, body: UpdateUser, request: Request, actor: Admin):
         with connection() as db:
             db.execute("UPDATE users SET username=?, is_active=?, updated_at=? WHERE id=?",
                        (new_login, active, now(), identifier))
-            if not active:
-                db.execute("UPDATE certificates SET status='suspended' WHERE user_id=? AND status='active'",
-                           (identifier,))
-            else:
-                pki.expire(db)
-                db.execute("UPDATE certificates SET status='active' WHERE user_id=? AND status='suspended'",
-                           (identifier,))
             job_id = queue(db, "rename", [], actor["username"], auth.address(request)) if new_login != user["username"] else None
             audit(db, actor["username"], "user.update", new_login,
                   {"active": bool(active), "password_changed": body.password is not None}, auth.address(request))
-        with connection() as db:
-            pki.synchronize_allowlist(db)
     return {"id": identifier, "username": new_login, "is_active": bool(active), "job_id": job_id}
 
 
 @app.delete(API + "/users/{identifier}")
 def delete(identifier: int, request: Request, actor: Admin):
-    with LOCK, pki.LOCK:
+    with LOCK:
         with connection() as db:
             user = active_user(db, identifier)
             if user["role"] == "admin":
                 raise HTTPException(403, "The administrator cannot be deleted")
-            db.execute("""UPDATE certificates SET status='revoked', revoked_at=?, kick_pending=1
-                          WHERE user_id=? AND status IN ('active', 'suspended')""", (now(), identifier))
-        with connection() as db:
-            pki.synchronize_allowlist(db)
         result = rpc("/delete", {"username": user["username"]}, timeout=60)
         with connection() as db:
             db.execute("UPDATE users SET deleted_at=?, username=?, is_active=0 WHERE id=?",
                        (now(), f"deleted:{identifier}:{user['username']}", identifier))
-            db.execute("UPDATE certificates SET kick_pending=0 WHERE user_id=?", (identifier,))
             cache_grants(db, result)
             audit(db, actor["username"], "user.delete", user["username"], ip=auth.address(request))
     return {"deleted": True}
-
-
-@app.get(API + "/users/{identifier}/certificates")
-def certificates(identifier: int, actor: Admin):
-    with connection() as db:
-        active_user(db, identifier)
-        return [dict(row) for row in db.execute(
-            """SELECT id, serial, fingerprint_sha256, status, issued_at, expires_at, revoked_at
-               FROM certificates WHERE user_id=? ORDER BY id DESC""", (identifier,))]
-
-
-def issue_certificate(identifier, request, actor, replaces=None):
-    with LOCK, pki.LOCK:
-        with connection() as db:
-            user = active_user(db, identifier)
-            if not user["is_active"]:
-                raise HTTPException(409, "Enable the user before issuing a certificate")
-            pki.expire(db)
-            existing = db.execute("""SELECT id FROM certificates WHERE user_id=? AND status IN ('active','suspended')""",
-                                  (identifier,)).fetchone()
-        if replaces is None and existing:
-            raise HTTPException(409, "Revoke the current certificate first")
-        if replaces is not None and (not existing or existing["id"] != replaces):
-            raise HTTPException(409, "The current certificate has changed")
-        try:
-            serial, archive, password = pki.issue(user, replaces=replaces, actor=actor["username"], ip=auth.address(request))
-        except pki.CertificateChanged as error:
-            raise HTTPException(409, "The current certificate has changed") from error
-    headers = {"Cache-Control": "no-store",
-               "Content-Disposition": f'attachment; filename="netstorage-{user["username"]}-{serial}.zip"'}
-    if password:
-        headers["X-PKCS12-Password"] = password
-    return Response(archive, status_code=201, media_type="application/zip", headers=headers)
-
-
-@app.post(API + "/users/{identifier}/certificates/issue", status_code=201)
-def issue(identifier: int, request: Request, actor: Admin):
-    return issue_certificate(identifier, request, actor)
-
-
-@app.post(API + "/users/{identifier}/certificates/{certificate_id}/reissue", status_code=201)
-def reissue(identifier: int, certificate_id: int, request: Request, actor: Admin):
-    return issue_certificate(identifier, request, actor, replaces=certificate_id)
-
-
-@app.post(API + "/certificates/{identifier}/revoke")
-def revoke(identifier: int, request: Request, actor: Admin):
-    with LOCK, pki.LOCK:
-        with connection() as db:
-            cert = db.execute("SELECT * FROM certificates WHERE id=?", (identifier,)).fetchone()
-            if not cert:
-                raise HTTPException(404, "Certificate not found")
-            if cert["status"] in ("active", "suspended"):
-                db.execute("UPDATE certificates SET status='revoked', revoked_at=?, kick_pending=1 WHERE id=?",
-                           (now(), identifier))
-                audit(db, actor["username"], "cert.revoke", cert["serial"], ip=auth.address(request))
-        sync_certificates()
-    return {"revoked": True}
 
 
 @app.get(API + "/fs/tree")
@@ -428,6 +349,29 @@ def disk_usage():
     return {"total": total, "used": used, "free": free, "percent": round(100 * used / max(used + free, 1))}
 
 
+class SmbAccess(BaseModel):
+    allowed_ips: list[Annotated[str, StringConstraints(max_length=45)]] = Field(max_length=256)
+
+
+def network_settings(request, access):
+    return {"client_ip": auth.address(request), "admin_ip": str(ip_address(os.environ["SERVER_IP"])), **access}
+
+
+@app.get(API + "/settings/network")
+def get_network_settings(request: Request, actor: Admin):
+    return network_settings(request, rpc("/smb-access", timeout=10))
+
+
+@app.patch(API + "/settings/network")
+def update_network_settings(body: SmbAccess, request: Request, actor: Admin):
+    with LOCK:
+        access = rpc("/smb-access/apply", body.model_dump(), timeout=20)
+        settings = network_settings(request, access)
+        with connection() as db:
+            audit(db, actor["username"], "smb.allowlist.update", "445", access, auth.address(request))
+        return settings
+
+
 @app.get(API + "/system/status")
 def status(actor: Admin):
     try:
@@ -436,16 +380,12 @@ def status(actor: Admin):
     except HTTPException:
         samba, samba_status = {}, {"status": "unavailable", "uptime": 0}
     services = {"api": {"status": "ok", "uptime": int(time.monotonic() - STARTED)}, "samba": samba_status,
-                "web": ping("web", "web", 8081, "/health"), "stunnel": ping("stunnel", "stunnel", 8445)}
+                "web": ping("web", "web", 8081, "/health")}
     with connection() as db:
-        expiring = [dict(row) for row in db.execute(
-            """SELECT u.username, c.serial, c.expires_at FROM certificates c JOIN users u ON u.id=c.user_id
-               WHERE c.status IN ('active','suspended') AND c.expires_at<=? ORDER BY c.expires_at""",
-            (now() + 30 * 86400,))]
         jobs = [dict(row) for row in db.execute("""SELECT id,type,status,progress,error,created_at,finished_at
                                                   FROM jobs ORDER BY id DESC LIMIT 25""")]
     return {"services": services, "cpu_percent": CPU.percent, "disks": {"system": disk_usage(), "storage": samba.get("disk")},
-            "sessions": samba.get("sessions", []), "pki": pki.expiry(), "expiring": expiring, "jobs": jobs}
+            "sessions": samba.get("sessions", []), "jobs": jobs}
 
 
 @app.get(API + "/audit")

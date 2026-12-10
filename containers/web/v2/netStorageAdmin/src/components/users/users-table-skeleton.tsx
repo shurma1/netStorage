@@ -1,7 +1,7 @@
 import { Skeleton } from '@/components/ui/skeleton'
 import { TableCell, TableRow } from '@/components/ui/table'
 
-const columnWidths = ['w-28', 'w-20', 'w-16', 'w-24']
+const columnWidths = ['w-28', 'w-20', 'w-16']
 
 export function UsersTableSkeleton() {
   return Array.from({ length: 5 }, (_, row) => (

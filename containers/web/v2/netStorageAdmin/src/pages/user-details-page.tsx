@@ -9,7 +9,6 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { DeleteUserDialog } from '@/components/users/delete-user-dialog'
 import { EditUserDialog } from '@/components/users/edit-user-dialog'
-import { UserCertificate } from '@/components/users/user-certificate'
 import { UserDetails } from '@/components/users/user-details'
 
 function UserDetailsContent({ user }: { user: UseQueryResult<User | null> }) {
@@ -37,7 +36,6 @@ function UserDetailsContent({ user }: { user: UseQueryResult<User | null> }) {
   return (
     <div className="space-y-4">
       <UserDetails user={user.data} />
-      <UserCertificate key={user.data.id} user={user.data} />
     </div>
   )
 }
