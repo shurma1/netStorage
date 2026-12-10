@@ -38,11 +38,16 @@ def bundle(archive, directory):
             assert hashlib.sha256(content).hexdigest() == checksums[name], name
             if name in ("client.pem", "ca.crt"):
                 (directory / name).write_bytes(content)
-        assert any(name.endswith("-win64-installer.exe") for name in names)
-        assert "netstorage-loopback.exe" in names
-        assert "smb-server-state.ps1" in names
-        assert b"accept = 10.255.255.2:445" in files.read("stunnel.conf").splitlines()
-        assert b"/TCPPORT" not in files.read("connect-z.bat").upper()
+        expected = {
+            "START-HERE-ru.txt", "autoinstall.cmd", "connectR.cmd",
+            "ca.crt", "client.pem", "stunnel.conf", "rclone-v1.76.0-windows-amd64.zip",
+            "stunnel-5.82-win64-installer.exe", "stunnel-5.82.tar.gz", "winfsp-2.2.26323.msi",
+        }
+        assert names - {"admin.p12"} == expected, names
+        config = files.read("stunnel.conf")
+        assert b"accept = 10.255.255.2:445" in config.splitlines()
+        config_hash = hashlib.sha256(config).hexdigest()
+        assert f"$templateHash = '{config_hash}'".encode() in files.read("autoinstall.cmd")
         return names
 
 

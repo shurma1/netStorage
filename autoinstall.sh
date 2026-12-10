@@ -470,4 +470,4 @@ rm -f "$STATE/.uninstalled"
 printf 'Panel: https://%s:%s\nSMB tunnel: %s:%s\n' "$(setting SERVER_IP)" "$(setting ADMIN_PANEL_PORT)" \
     "$(setting SERVER_IP)" "$(setting STUNNEL_PORT)"
 echo 'Import ca.crt and admin.p12, then open the panel with the administrator certificate.'
-echo 'On Windows, run setup-windows10.cmd as administrator, then map Z: from the regular session.'
+echo 'On Windows, run autoinstall.cmd from the certificate ZIP as administrator, then run connectR.cmd as the regular user.'

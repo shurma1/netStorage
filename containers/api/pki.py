@@ -2,7 +2,6 @@ import hashlib
 import io
 import ipaddress
 import os
-import re
 import secrets
 import sqlite3
 import tempfile
@@ -21,6 +20,14 @@ from db import audit, connection, now
 
 PKI = Path(os.getenv("PKI_DIR", "/pki"))
 WINDOWS = Path(os.getenv("WINDOWS_DIR", "/client-windows"))
+WINDOWS_SCRIPTS = ("autoinstall.cmd", "connectR.cmd", "START-HERE-ru.txt")
+WINDOWS_DEPENDENCIES = {
+    "rclone-v1.76.0-windows-amd64.zip",
+    "stunnel-5.82-win64-installer.exe",
+    "stunnel-5.82.tar.gz",
+    "winfsp-2.2.26323.msi",
+}
+STUNNEL_HASH_PLACEHOLDER = b"@STUNNEL_CONFIG_SHA256@"
 SERVER_NAME = "netstorage-srv"
 LOCK = threading.RLock()
 
@@ -115,18 +122,22 @@ def initialize(ip):
 
 
 def windows_files():
-    files = {path.name: path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-             for path in WINDOWS.iterdir() if path.suffix.casefold() in (".ps1", ".cmd", ".bat", ".txt")}
+    files = {name: (WINDOWS / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+             for name in WINDOWS_SCRIPTS}
+    if files["autoinstall.cmd"].count(STUNNEL_HASH_PLACEHOLDER) != 1:
+        raise ValueError("The Windows installer must contain one stunnel configuration checksum placeholder")
+    if (WINDOWS / "stunnel-client.conf.tpl").read_text().count("@ENDPOINT@") != 1:
+        raise ValueError("The stunnel configuration must contain one server endpoint placeholder")
     staging = WINDOWS / "binstaging"
     for line in (staging / "SHA256SUMS.txt").read_text().splitlines():
         checksum, name = line.split()
-        if not re.fullmatch(r"[a-zA-Z0-9._-]+", name):
+        if name not in WINDOWS_DEPENDENCIES or name in files:
             raise ValueError("Invalid installer name")
         content = (staging / name).read_bytes()
         if hashlib.sha256(content).hexdigest() != checksum:
             raise ValueError(f"Corrupt Windows installer: {name}")
         files[name] = content
-    if "netstorage-loopback.exe" not in files or not any(name.startswith("stunnel-") for name in files):
+    if not WINDOWS_DEPENDENCIES.issubset(files):
         raise ValueError("Windows installers are missing")
     return files
 
@@ -134,8 +145,12 @@ def windows_files():
 def client_zip(content, endpoint, port, cert, key, ca, p12_password=None):
     server = ipaddress.ip_address(endpoint)
     host = f"[{server}]" if server.version == 6 else str(server)
-    config = (WINDOWS / "stunnel-client.conf.tpl").read_text()
-    content["stunnel.conf"] = config.replace("@ENDPOINT@", f"{host}:{int(port)}")
+    template = (WINDOWS / "stunnel-client.conf.tpl").read_text()
+    config = template.replace("@ENDPOINT@", f"{host}:{int(port)}").encode()
+    config_hash = hashlib.sha256(config).hexdigest().encode("ascii")
+    content = content.copy()
+    content["stunnel.conf"] = config
+    content["autoinstall.cmd"] = content["autoinstall.cmd"].replace(STUNNEL_HASH_PLACEHOLDER, config_hash)
     content["client.pem"] = pem(cert) + key_bytes(key)
     content["ca.crt"] = pem(ca)
     if p12_password:
