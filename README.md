@@ -83,6 +83,8 @@ docker compose up -d --wait --remove-orphans
 
 ## 3x-ui
 
+Compose по умолчанию использует 3x-ui `v2.9.4` с Xray `26.4.25`.
+
 Откройте `https://<SERVER_IP>:2053/` и предъявите тот же клиентский сертификат, что и при входе в админку NetStorage. Nginx использует общую проверку привязки сертификата к администратору и обслуживает HTTPS тем же серверным сертификатом. После проверки 3x-ui открывает собственную форму входа. Прямой HTTP-порт контейнера остаётся внутри Docker.
 
 По умолчанию HTTPS-панель 3x-ui публикуется на `BIND_IP`. Параметры `XUI_BIND_IP` и `XUI_PANEL_PORT` в `.env` позволяют задать отдельный адрес и порт. Чтобы применить их, выполните `docker compose up -d --no-build web` с конфигурацией действующей установки.
@@ -93,7 +95,7 @@ docker compose up -d --wait --remove-orphans
 
 Compose публикует порт 10443 контейнера 3x-ui на `BIND_IP`. После обновления откройте действующий VLESS inbound в 3x-ui или создайте его на порту 10443 и добавьте клиента с UUID.
 
-Выберите транспорт TCP (Raw), установите `Security: none` и сгенерируйте ключи в разделе **VLESS Encryption**. Панель сохранит пару `decryption` и `encryption` и включит клиентское значение в ссылку подключения. Для этого режима сертификат и SNI не нужны. Импортируйте ссылку в клиент с поддержкой VLESS Encryption. [Настройка транспорта в 3x-ui](https://github.com/MHSanaei/3x-ui/blob/v3.12.0/docs/content/docs/en/config/transports.mdx#vless-encryption-ml-kem)
+Выберите транспорт TCP (Raw), установите `Security: none` и сгенерируйте ключи в разделе **VLESS Encryption**. Панель сохранит пару `decryption` и `encryption` и включит клиентское значение в ссылку подключения. Для этого режима сертификат и SNI не нужны. Импортируйте ссылку в клиент с поддержкой VLESS Encryption. [Настройка VLESS в Xray](https://xtls.github.io/en/config/inbounds/vless.html)
 
 Для доступа к внутренним корпоративным сервисам серверу нужен маршрут до их адресов. Если прямой outbound Xray блокирует эти адреса, добавьте разрешающие `finalRules` для нужных подсетей и портов. [Правила прямого outbound Xray](https://xtls.github.io/en/config/outbounds/freedom.html#finalrules-finalruleobject)
 

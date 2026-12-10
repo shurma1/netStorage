@@ -106,7 +106,8 @@ def run(args, password, temporary):
         check_mtls(args, client.base)
         client.request("/internal/cert-check", status=404, raw=True)
     admin.request("/", raw=True)
-    assert b"/assets/login-" in xui.request("/", raw=True)
+    xui_login = xui.request("/", raw=True)
+    assert b"getTwoFactorEnable" in xui_login or b"/assets/login-" in xui_login
     Client(f"http://{args.host}:{args.xui}", tls_context(args, certificate=False)).request("/", status=400, raw=True)
     identity = admin.api("/auth/me")
     assert set(identity) == {"id", "username", "csrf"} and identity["username"] == args.login
