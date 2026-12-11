@@ -7,7 +7,7 @@
     passdb backend = tdbsam
     rename user script = /usr/sbin/usermod -l %unew %uold
     server min protocol = SMB3_00
-    smb encrypt = off
+    server smb encrypt = if_required
     server multi channel support = no
     map to guest = never
     restrict anonymous = 2
@@ -31,6 +31,7 @@
 
 [storage]
     path = /data/storage
+    server smb encrypt = required
     read only = no
     browseable = yes
     valid users = @netstorage_users

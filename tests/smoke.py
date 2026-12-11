@@ -64,9 +64,9 @@ class Client:
         raise AssertionError(f"Job timed out: {job}")
 
 
-def smb(host, username, password, command):
+def smb(host, username, password, command, *options):
     return subprocess.run(["smbclient", f"//{host}/storage", "-p", "445",
-                           "-U", f"NETSTORAGE/{username}%{password}", "-c", command],
+                           "-U", f"NETSTORAGE/{username}%{password}", *options, "-c", command],
                           capture_output=True, text=True, timeout=15)
 
 
@@ -100,6 +100,14 @@ def check_mtls(args, base):
 
 
 def run(args, password, temporary):
+    testparm = [
+        *COMPOSE, "exec", "-T", "samba", "testparm", "-s",
+        "--section-name=storage",
+    ]
+    encryption = subprocess.check_output([*testparm, "--parameter-name=server smb encrypt"],
+                                         text=True, stderr=subprocess.PIPE, timeout=10).strip()
+    assert encryption == "required", encryption
+
     admin = Client(f"https://{args.host}:{args.web}", tls_context(args))
     vpn = Client(f"https://{args.host}:{args.vpn}", tls_context(args))
     for client in (admin, vpn):
@@ -108,6 +116,11 @@ def run(args, password, temporary):
     admin.request("/", raw=True)
     assert b"wg-easy" in vpn.request("/", raw=True).lower()
     Client(f"http://{args.host}:{args.vpn}", tls_context(args, certificate=False)).request("/", status=400, raw=True)
+    listeners = subprocess.check_output(
+        [*COMPOSE, "exec", "-T", "wg-easy", "netstat", "-lnt"], text=True, timeout=10,
+    )
+    assert not any(line.split()[3].endswith(":51821") for line in listeners.splitlines()
+                   if line.startswith("tcp")), listeners
     interfaces = subprocess.check_output(
         [*COMPOSE, "exec", "-T", "wg-easy", "awg", "show", "interfaces"], text=True, timeout=10,
     )
@@ -133,6 +146,7 @@ def run(args, password, temporary):
     assert admin.api(path)["allowed_ips"] == []
     assert admin.api(path, "PATCH", {"allowed_ips": [client_ip, client_ip]})["allowed_ips"] == [client_ip]
     check_smb_port(args.host, allowed=True)
+    ok(smb(args.host, args.login, password, "ls", "--client-protection=encrypt"))
 
     for fields in ({"username": "valrenamedadmin"}, {"password": PASSWORD}, {"is_active": False}, {}):
         denied_update = admin.api(f"/users/{identity['id']}", "PATCH", fields, status=403)

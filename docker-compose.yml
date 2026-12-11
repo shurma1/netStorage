@@ -62,7 +62,6 @@ services:
     build:
       context: .
       dockerfile: containers/web/Dockerfile
-    networks: [netstorage-internal, vpn]
     depends_on:
       api: {condition: service_healthy}
     environment:
@@ -75,6 +74,7 @@ services:
         host_ip: ${WG_EASY_BIND_IP:-${BIND_IP:-0.0.0.0}}
         protocol: tcp
     volumes:
+      - wg-easy-socket:/run/wg-easy:ro
       - type: bind
         source: ${SERVER_CERT_FILE:-${STATE_DIR:-.}/pki/server/server.crt}
         target: /pki/server/server.crt
@@ -107,6 +107,20 @@ services:
       EXPERIMENTAL_AWG: "true"
       OVERRIDE_AUTO_AWG: awg
       DISABLE_IPV6: "true"
+      HOST: 127.0.0.1
+      NITRO_UNIX_SOCKET: /run/wg-easy/panel.sock
+    command:
+      - /usr/bin/dumb-init
+      - --
+      - /bin/sh
+      - -ec
+      - |
+        # The socket inherits the nginx worker group from this directory.
+        chgrp 101 /run/wg-easy
+        chmod 2750 /run/wg-easy
+        rm -f "$$NITRO_UNIX_SOCKET"
+        umask 0007
+        exec node server/index.mjs
     ports:
       - target: 51820
         published: "51820"
@@ -114,9 +128,16 @@ services:
         protocol: udp
     volumes:
       - wireguard:/etc/wireguard
+      - wg-easy-socket:/run/wg-easy
     healthcheck:
       <<: *health
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:51821/ && awg show interfaces | grep -q ."]
+      test:
+        - CMD-SHELL
+        - >-
+          test -S "$$NITRO_UNIX_SOCKET" &&
+          node -e 'require("node:http").get({socketPath: process.env.NITRO_UNIX_SOCKET},
+          response => process.exit(response.statusCode < 400 ? 0 : 1))
+          .on("error", () => process.exit(1))' && awg show interfaces | grep -q .
 
 networks:
   netstorage-internal:
@@ -126,3 +147,4 @@ networks:
     driver: bridge
 volumes:
   wireguard:
+  wg-easy-socket:
