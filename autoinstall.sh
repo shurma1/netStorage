@@ -78,7 +78,7 @@ compose_at() {
 }
 
 setting() {
-    sed -n "s/^$1=//p" "$ENV_FILE"
+    sed -n "s/^$1=//p" "${2:-$ENV_FILE}"
 }
 
 update_setting() {
@@ -357,16 +357,23 @@ storage_mounts() {
 
 pull_images() {
     if $LOCAL; then
-        compose_at "$1" "$2" pull 3xui
+        compose_at "$1" "$2" pull wg-easy
     else
         compose_at "$1" "$2" pull
     fi
 }
 
 prepare_environment() {
-    local environment=$1 temporary
+    local environment=$1 temporary old_key new_key legacy_value
+    for old_key in XUI_BIND_IP XUI_PANEL_PORT; do
+        new_key="WG_EASY_${old_key#XUI_}"
+        legacy_value=$(setting "$old_key" "$environment")
+        if [[ -n $legacy_value && -z $(setting "$new_key" "$environment") ]]; then
+            update_setting "$new_key" "$legacy_value" "$environment"
+        fi
+    done
     temporary=$(mktemp "$STATE/.env.XXXXXX")
-    sed -E '/^(IMAGE_STUNNEL|STUNNEL_PORT)=/d' "$environment" > "$temporary"
+    sed -E '/^(IMAGE_STUNNEL|STUNNEL_PORT|IMAGE_3XUI|XUI_BIND_IP|XUI_PANEL_PORT)=/d' "$environment" > "$temporary"
     mv -f "$temporary" "$environment"
     use_release_images "$environment"
 }

@@ -13,6 +13,7 @@ source "$1"
 STATE=$2
 ENV_FILE=$STATE/.env
 LOCAL=true
+[[ ! -f $STATE/published-release ]] || LOCAL=false
 
 release_images() {
     IMAGE_SAMBA=netstorage-local/samba:new
@@ -33,6 +34,9 @@ compose_at() {
         return
     fi
     printf '%s %s %s\n' "$version" "$action" "$*" >> "$STATE/events"
+    if [[ $action == pull && -f $STATE/fail-pull ]]; then
+        return 1
+    fi
     if [[ $action == up && $version == new && -f $STATE/fail-startup ]]; then
         python3 - "$STATE/db/netstorage.sqlite" <<'PY'
 import sqlite3
@@ -66,6 +70,8 @@ class InstallerUpgradeTest(unittest.TestCase):
         self.original_env = (
             "VOLUME_ID=fixture-volume\nIMAGE_API=old-api\n"
             "IMAGE_STUNNEL=old-tunnel\nSTUNNEL_PORT=8445\n"
+            "IMAGE_3XUI=old-xui\nXUI_BIND_IP=192.0.2.20\nXUI_PANEL_PORT=12053\n"
+            "WG_EASY_PANEL_PORT=22053\n"
         )
         self.env.write_text(self.original_env)
         self.config = self.state / "docker-compose.yml"
@@ -88,6 +94,7 @@ class InstallerUpgradeTest(unittest.TestCase):
                     bind(self.state / "samba-state/lib", "/var/lib/samba"),
                     bind(samba_users, "/var/lib/netstorage-users"),
                 ]},
+                ("3xui" if version == "old" else "wg-easy"): {},
             },
         })
 
@@ -108,11 +115,31 @@ class InstallerUpgradeTest(unittest.TestCase):
         self.assertIn("VOLUME_ID=fixture-volume", self.env.read_text())
         self.assertIn("IMAGE_API=netstorage-local/api:new", self.env.read_text())
         self.assertNotIn("STUNNEL", self.env.read_text())
+        self.assertNotIn("XUI", self.env.read_text())
+        self.assertIn("WG_EASY_BIND_IP=192.0.2.20\n", self.env.read_text())
+        self.assertIn("WG_EASY_PANEL_PORT=22053\n", self.env.read_text())
         self.assertEqual(self.config.read_text(), self.candidate.read_text())
         self.assertEqual(len(list(self.state.glob("backups/update-*/netstorage.sqlite"))), 1)
         events = (self.state / "events").read_text()
-        self.assertIn("new pull 3xui\nold stop web api\nnew up ", events)
+        self.assertIn("new pull wg-easy\nold stop web api\nnew up ", events)
         self.assertIn("--no-build --pull never --wait --wait-timeout 180 --remove-orphans", events)
+        self.assert_original_data()
+
+    def test_published_upgrade_pulls_all_candidate_images(self):
+        (self.state / "published-release").touch()
+        self.env.write_text(self.original_env.replace("WG_EASY_PANEL_PORT=22053\n", ""))
+        result = self.run_upgrade()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("WG_EASY_PANEL_PORT=12053\n", self.env.read_text())
+        self.assertIn("new pull \nold stop web api\nnew up ", (self.state / "events").read_text())
+
+    def test_keeps_old_installation_when_image_pull_fails(self):
+        (self.state / "fail-pull").touch()
+        result = self.run_upgrade()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.env.read_text(), self.original_env)
+        self.assertEqual(self.config.read_text(), self.original_config)
+        self.assertEqual((self.state / "events").read_text(), "new pull wg-easy\n")
         self.assert_original_data()
 
     def test_refuses_to_change_samba_identity_path_before_stopping(self):

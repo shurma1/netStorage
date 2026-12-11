@@ -101,14 +101,17 @@ def check_mtls(args, base):
 
 def run(args, password, temporary):
     admin = Client(f"https://{args.host}:{args.web}", tls_context(args))
-    xui = Client(f"https://{args.host}:{args.xui}", tls_context(args))
-    for client in (admin, xui):
+    vpn = Client(f"https://{args.host}:{args.vpn}", tls_context(args))
+    for client in (admin, vpn):
         check_mtls(args, client.base)
         client.request("/internal/cert-check", status=404, raw=True)
     admin.request("/", raw=True)
-    xui_login = xui.request("/", raw=True)
-    assert b"getTwoFactorEnable" in xui_login or b"/assets/login-" in xui_login
-    Client(f"http://{args.host}:{args.xui}", tls_context(args, certificate=False)).request("/", status=400, raw=True)
+    assert b"wg-easy" in vpn.request("/", raw=True).lower()
+    Client(f"http://{args.host}:{args.vpn}", tls_context(args, certificate=False)).request("/", status=400, raw=True)
+    interfaces = subprocess.check_output(
+        [*COMPOSE, "exec", "-T", "wg-easy", "awg", "show", "interfaces"], text=True, timeout=10,
+    )
+    assert interfaces.strip(), "No AmneziaWG interface"
     identity = admin.api("/auth/me")
     assert set(identity) == {"id", "username", "csrf"} and identity["username"] == args.login
     assert any(user["id"] == identity["id"] for user in admin.api("/users")["items"])
@@ -118,7 +121,7 @@ def run(args, password, temporary):
     admin.csrf = "invalid"
     assert admin.api("/settings/network", "PATCH", {"allowed_ips": []}, status=403)["detail"] == "Invalid CSRF token"
     admin.csrf = identity["csrf"]
-    print("NetStorage and 3x-ui mTLS and NetStorage CSRF validation passed")
+    print("NetStorage and wg-easy mTLS, AmneziaWG interface and NetStorage CSRF validation passed")
 
     path = "/settings/network"
     network = admin.api(path)
@@ -276,7 +279,7 @@ if __name__ == "__main__":
     parser.add_argument("--smb-client-ip")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--web", type=int, default=18443)
-    parser.add_argument("--xui", type=int, default=2053)
+    parser.add_argument("--vpn", type=int, default=2053)
     parser.add_argument("--login", default="nsadmin")
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="netstorage-smoke-") as directory:
