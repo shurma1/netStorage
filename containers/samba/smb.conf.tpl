@@ -35,6 +35,7 @@
     read only = no
     browseable = yes
     valid users = @netstorage_users
+    csc policy = disable
     hide unreadable = yes
     hide dot files = yes
 

@@ -79,7 +79,8 @@ def check_smb_port(host, allowed):
 
 
 def ok(result):
-    assert result.returncode == 0 and "NT_STATUS_" not in result.stdout, (result.stdout, result.stderr)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0 and "NT_STATUS_" not in output, output
     return result.stdout
 
 
@@ -104,9 +105,10 @@ def run(args, password, temporary):
         *COMPOSE, "exec", "-T", "samba", "testparm", "-s",
         "--section-name=storage",
     ]
-    encryption = subprocess.check_output([*testparm, "--parameter-name=server smb encrypt"],
+    for parameter, expected in (("csc policy", "disable"), ("server smb encrypt", "required")):
+        actual = subprocess.check_output([*testparm, f"--parameter-name={parameter}"],
                                          text=True, stderr=subprocess.PIPE, timeout=10).strip()
-    assert encryption == "required", encryption
+        assert actual == expected, (parameter, actual)
 
     admin = Client(f"https://{args.host}:{args.web}", tls_context(args))
     vpn = Client(f"https://{args.host}:{args.vpn}", tls_context(args))
@@ -197,6 +199,16 @@ def run(args, password, temporary):
     assert listed_access("Validation", "Project")["valalice"] == ("rw", "rw")
     assert listed_access("Validation/Project", "Child")["valalice"] == ("rw", None)
     child = "Validation/Project/Child"
+    fitting_name = "я" * 125 + "a.txt"
+    oversized_name = "ю" * 126 + ".txt"
+    ok(smb(args.host, alice["username"], PASSWORD, f'cd {child}; put {sample} "{fitting_name}"'))
+    rejected = smb(args.host, alice["username"], PASSWORD, f'cd {child}; put {sample} "{oversized_name}"')
+    output = rejected.stdout + rejected.stderr
+    assert rejected.returncode != 0, output
+    assert "NT_STATUS_OBJECT_NAME_INVALID" in output or "NT_STATUS_NAME_TOO_LONG" in output, output
+    entries = admin.api(f"/fs/tree?path={child}")
+    assert [(entry["name"], entry["size"]) for entry in entries] == [(fitting_name, sample.stat().st_size)], entries
+
     ok(smb(args.host, alice["username"], PASSWORD, f"cd {child}; put {sample} alice.txt"))
     permissions = admin.api("/fs/permissions?path=Validation/Project/Child/alice.txt")
     inherited = [entry for entry in permissions["aces"] if entry["username"] == alice["username"]]
